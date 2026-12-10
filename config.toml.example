@@ -1,0 +1,35 @@
+# Copy to config.toml and edit. Relative paths are resolved against this file's directory.
+# Any value can be left out; the defaults shown here are used.
+
+[chesscom]
+username = ""            # required for `sync`; can also be set via CHESSCOACH_USERNAME
+start_month = ""         # "YYYY-MM"; empty = first available archive
+end_month = ""           # "YYYY-MM"; empty = current month
+contact = ""             # optional contact info added to the User-Agent (Chess.com etiquette)
+request_delay_s = 0.5    # pause between requests; the API is serial-friendly, not parallel-friendly
+max_retries = 5
+timeout_s = 30.0
+
+[paths]
+data_dir = "data"        # raw/ archives, chess.duckdb and engine_cache.duckdb live here
+reports_dir = "reports"
+
+[engine]
+path = "stockfish"       # executable name on PATH, or an absolute path
+nodes = 300000           # first-pass budget per position (deterministic with threads=1)
+deep_nodes = 5000000     # budget for re-analysing critical moments
+multipv = 3
+workers = 0              # 0 = number of CPUs minus 2
+hash_mb = 64             # per worker
+
+[classification]
+# Maximum win-probability loss (percentage points, mover's perspective) for each category.
+# Anything above `mistake` is a blunder. "Best" means the engine's top move was played.
+excellent = 2.0
+good = 5.0
+inaccuracy = 10.0
+mistake = 20.0
+
+[logging]
+level = "INFO"
+file = ""                # optional log file, e.g. "data/chesscoach.log"

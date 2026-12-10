@@ -1,0 +1,22 @@
+# Local data: raw archives, databases and reports are personal and rebuildable
+data/
+reports/
+*.duckdb
+*.duckdb.wal
+
+# Secrets and local config
+.env
+config.toml
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/

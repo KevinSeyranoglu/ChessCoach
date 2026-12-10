@@ -1,0 +1,56 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "chesscoach"
+version = "0.1.0"
+description = "Personal chess analytics and AI coaching platform built on Chess.com data, DuckDB and Stockfish."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "chess>=1.11",
+    "duckdb>=1.1",
+    "python-dotenv>=1.0",
+    "requests>=2.32",
+    "typer>=0.12",
+]
+
+[project.optional-dependencies]
+dev = [
+    "mypy>=1.10",
+    "pytest>=8.0",
+    "responses>=0.25",
+    "ruff>=0.5",
+    "types-requests",
+]
+
+[project.scripts]
+chesscoach = "chesscoach.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/chesscoach"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "integration: needs external resources (network, Stockfish)",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["src", "tests"]
+
+[[tool.mypy.overrides]]
+module = ["chess.*"]
+ignore_missing_imports = true

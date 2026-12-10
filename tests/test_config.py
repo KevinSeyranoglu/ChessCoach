@@ -93,6 +93,7 @@ def test_require_username_errors_when_missing(tmp_path: Path) -> None:
         ("[chesscom]\nstart_month = '2024-05'\nend_month = '2024-01'\n", "start_month"),
         ("[chesscom]\nusername = 'bad name!'\n", "Invalid Chess.com username"),
         ("[engine]\nnodes = true\n", "integer"),
+        ("[chesscom]\nipv4_only = 'yes'\n", "true or false"),
         ("[engine]\nnodes = 500000\ndeep_nodes = 100000\n", "deep_nodes"),
         ("[classification]\ngood = 1.0\n", "increase strictly"),
         ("[logging]\nlevel = 'LOUD'\n", "level"),

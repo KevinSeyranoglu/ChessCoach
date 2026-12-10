@@ -44,6 +44,7 @@ class ChessComConfig:
     request_delay_s: float = 0.5
     max_retries: int = 5
     timeout_s: float = 30.0
+    ipv4_only: bool = False
 
     @property
     def user_agent(self) -> str:
@@ -179,6 +180,7 @@ def _parse_chesscom(raw: dict[str, Any], env: Mapping[str, str]) -> ChessComConf
         request_delay_s=_float(sec, "request_delay_s", 0.5, "chesscom", minimum=0.0),
         max_retries=_int(sec, "max_retries", 5, "chesscom", minimum=0),
         timeout_s=_float(sec, "timeout_s", 30.0, "chesscom", minimum=1.0),
+        ipv4_only=_bool(sec, "ipv4_only", False, "chesscom"),
     )
 
 
@@ -251,6 +253,13 @@ def _str(sec: dict[str, Any], key: str, default: str, where: str) -> str:
     return value.strip()
 
 
+def _bool(sec: dict[str, Any], key: str, default: bool, where: str) -> bool:
+    value = sec.get(key, default)
+    if not isinstance(value, bool):
+        raise ConfigError(f"[{where}] {key} must be true or false")
+    return value
+
+
 def _int(sec: dict[str, Any], key: str, default: int, where: str, *, minimum: int) -> int:
     value = sec.get(key, default)
     # bool is a subclass of int; `nodes = true` is a mistake, not 1.
@@ -272,11 +281,14 @@ def _float(sec: dict[str, Any], key: str, default: float, where: str, *, minimum
 
 def _month(sec: dict[str, Any], key: str) -> date | None:
     value = _str(sec, key, "", "chesscom")
-    if not value:
-        return None
-    match = _MONTH_RE.match(value)
+    return parse_month(value, f"[chesscom] {key}") if value else None
+
+
+def parse_month(value: str, label: str = "month") -> date:
+    """Parse "YYYY-MM" into the first day of that month."""
+    match = _MONTH_RE.match(value.strip())
     if not match or not 1 <= int(match.group(2)) <= 12:
-        raise ConfigError(f"[chesscom] {key} must look like YYYY-MM, got {value!r}")
+        raise ConfigError(f"{label} must look like YYYY-MM, got {value!r}")
     return date(int(match.group(1)), int(match.group(2)), 1)
 
 

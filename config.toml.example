@@ -9,6 +9,7 @@ contact = ""             # optional contact info added to the User-Agent (Chess.
 request_delay_s = 0.5    # pause between requests; the API is serial-friendly, not parallel-friendly
 max_retries = 5
 timeout_s = 30.0
+ipv4_only = false        # set true if your network has broken IPv6 (first request hangs)
 
 [paths]
 data_dir = "data"        # raw/ archives, chess.duckdb and engine_cache.duckdb live here

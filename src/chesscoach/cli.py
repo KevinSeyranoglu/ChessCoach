@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -22,6 +23,8 @@ from chesscoach.config import CONFIG_ENV, Config, ConfigError, load_config, pars
 from chesscoach.db import connect
 from chesscoach.db.checks import fingerprint, run_checks
 from chesscoach.db.ingest import IngestError, IngestReport, ingest
+from chesscoach.engine.derive import derive_analysis
+from chesscoach.engine.runner import EngineError, run_analysis
 from chesscoach.logging_setup import configure_logging
 
 app = typer.Typer(
@@ -214,6 +217,53 @@ def _run_ingest(cfg: Config, *, rebuild: bool, workers: int | None) -> None:
     typer.echo(f"  parse errors   {report.errors:>8}")
     if report.errors:
         typer.echo("See the ingest_errors table for details.", err=True)
+    derived = derive_analysis(cfg)
+    if derived is not None:
+        typer.echo(f"  engine analysis refreshed for {derived.games} game(s)")
+
+
+@app.command()
+def analyze(
+    ctx: typer.Context,
+    games: Annotated[
+        int | None, typer.Option("--games", min=1, help="Only the N most recent games.")
+    ] = None,
+    since: Annotated[
+        str | None, typer.Option("--since", help="Only games ending on/after YYYY-MM-DD.")
+    ] = None,
+    deep: Annotated[
+        bool,
+        typer.Option("--deep", help="Re-analyse critical moments with [engine].deep_nodes."),
+    ] = False,
+    workers: Annotated[
+        int | None, typer.Option("--workers", min=1, help="Engine processes (default: config).")
+    ] = None,
+) -> None:
+    """Analyse games with Stockfish (resumable; newest games first)."""
+    cfg: Config = ctx.obj
+    try:
+        since_day = date.fromisoformat(since) if since else None
+    except ValueError as exc:
+        typer.echo(f"--since must be YYYY-MM-DD: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    try:
+        report = run_analysis(cfg, games=games, since=since_day, deep=deep, workers=workers)
+    except EngineError as exc:
+        typer.echo(f"Engine error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    except KeyboardInterrupt:
+        typer.echo("Interrupted; progress so far is saved. Run again to continue.", err=True)
+        raise typer.Exit(code=130) from None
+
+    rate = report.positions_analysed / report.seconds if report.seconds else 0.0
+    typer.echo(f"{report.engine} ({report.settings_id})")
+    typer.echo(f"  positions needed   {report.positions_needed:>9,}")
+    typer.echo(f"  already cached     {report.positions_cached:>9,}")
+    typer.echo(f"  analysed now       {report.positions_analysed:>9,}  ({rate:.0f}/s)")
+    if report.derived:
+        d = report.derived
+        typer.echo(f"  games analysed     {d.games:>9,}")
+        typer.echo(f"  critical moments   {d.critical_moments:>9,}")
 
 
 def _display(value: Any) -> str:

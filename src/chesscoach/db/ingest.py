@@ -37,6 +37,8 @@ log = logging.getLogger(__name__)
 # Bump when schema.sql changes incompatibly; an older database then needs `rebuild`.
 SCHEMA_VERSION = "2"
 _DROP_ORDER = (
+    "TABLE IF EXISTS critical_moments",  # derived by engine.derive
+    "TABLE IF EXISTS move_analysis",
     "VIEW IF EXISTS game_facts",
     "VIEW IF EXISTS openings",
     "VIEW IF EXISTS players",

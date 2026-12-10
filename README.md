@@ -27,6 +27,9 @@ official binary and set `[engine].path`.
 .venv/bin/chesscoach rebuild         # drop tables and reload everything from data/raw
 .venv/bin/chesscoach check           # integrity checks + table fingerprints
 .venv/bin/chesscoach dashboard       # analytics dashboard at http://localhost:8501
+.venv/bin/chesscoach analyze         # Stockfish analysis (resumable, newest games first)
+.venv/bin/chesscoach analyze --games 200   # only the 200 most recent games
+.venv/bin/chesscoach analyze --deep  # re-analyse critical moments with deep_nodes
 .venv/bin/chesscoach --help
 ```
 
@@ -120,6 +123,44 @@ data/chess.duckdb                  analytical DB, rebuildable from raw/
 data/engine_cache.duckdb           Stockfish evaluations, kept across rebuilds
 ```
 
+## Engine analysis
+
+`chesscoach analyze` evaluates every position of your standard games with Stockfish and
+classifies each move. Only finished games are analysed (the archive API never returns
+games in progress).
+
+- **Cache.** Evaluations live in `data/engine_cache.duckdb`, keyed by position (Zobrist)
+  and engine settings, so a position reached in many games is analysed once and
+  `rebuild` never discards engine work. Changing the engine or the budget starts a
+  separate set of evaluations rather than mixing them.
+- **Determinism.** Each worker runs one Stockfish with `Threads=1`, a fixed node budget
+  (`[engine].nodes`) and the hash cleared before every position, so the same settings
+  reproduce the same evaluations. Parallelism comes from many workers
+  (`[engine].workers`, default CPUs − 2). Runs are resumable; Ctrl-C keeps progress.
+- **Perspective.** Scores are stored as UCI reports them, from the side to move's point
+  of view (`mate = 0`: side to move is checkmated). A move is judged from the mover's
+  side: *before* = eval of the position before it, *after* = negated eval of the
+  position after it.
+- **Classification** uses lost win probability (Lichess logistic model, centipawns
+  clamped to ±1000, mates → 100% / 0%): best = engine's top move or any checkmate; otherwise excellent
+  ≤ 2, good ≤ 5, inaccuracy ≤ 10, mistake ≤ 20, blunder > 20 percentage points
+  (configurable under `[classification]`). Per-move accuracy uses the Lichess curve.
+- **Tables** (main DB, re-derived after every analysis and ingest):
+  `move_analysis` — per move: win% before/after, win% and centipawn loss, accuracy,
+  classification, best move and line, `best_margin` (gap to the second-best move: a
+  large gap means an only move), mate before/after, `missed_mate`.
+  `critical_moments` — up to 5 per game: missed mates, blunders and mistakes ranked by
+  win probability lost, with `lost_the_lead`, `only_move` and the deep line when
+  `--deep` has been run. Only games whose every position is evaluated are included.
+
+Validation on real games (Stockfish 17.1, 300k nodes, 3 lines): per-game accuracy
+correlates with Chess.com's own accuracy at r = 0.93; in decisive games the winner has
+the higher accuracy 93% of the time; hand-checked blunders and missed mates are correct.
+Throughput on an i7-14700K with 26 workers is ~37 positions/s (~4 h for 565k positions).
+Note: `move_analysis.accuracy` is per move; a game-level accuracy comparable to
+Chess.com/Lichess needs their volatility-weighted average (planned for M5) — a plain
+mean reads ~13 points higher.
+
 ## Dashboard
 
 `chesscoach dashboard` starts a Streamlit app. Filters in the sidebar (period, time
@@ -156,7 +197,7 @@ Statistical conventions (`stats/`):
 | M1 | Chess.com collection | done |
 | M2 | PGN parsing + DuckDB ETL | done |
 | M3 | Descriptive stats + first dashboard page | done |
-| M4 | Stockfish analysis | pending |
+| M4 | Stockfish analysis | done |
 | M5 | Engine-based stats + pattern tags | pending |
 | M6 | Full dashboard | pending |
 | M7 | Claude coach | pending |

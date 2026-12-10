@@ -23,7 +23,48 @@ official binary and set `[engine].path`.
 .venv/bin/chesscoach sync            # download new/changed monthly archives
 .venv/bin/chesscoach sync --from 2024-01 --to 2024-06   # override the configured range
 .venv/bin/chesscoach sync --force    # re-download everything in range
+.venv/bin/chesscoach ingest          # load new/changed months into data/chess.duckdb
+.venv/bin/chesscoach rebuild         # drop tables and reload everything from data/raw
+.venv/bin/chesscoach check           # integrity checks + table fingerprints
 .venv/bin/chesscoach --help
+```
+
+## Database (DuckDB)
+
+| Object | Grain | Notes |
+|---|---|---|
+| `games` | one row per game | metadata, ratings, outcome from your perspective (`my_*`/`opp_*`), opening, original PGN |
+| `moves` | one row per (game, ply) | SAN/UCI, flags, clock, time spent, phase, material balance, position keys |
+| `positions` | one row per unique position | Polyglot Zobrist key → EPD; transpositions share a key, so the engine analyses each once |
+| `players` (view) | one row per opponent | games, first/last played, last rating, your average score |
+| `openings` (view) | one row per opening | standard games only |
+| `ingest_log`, `ingest_errors` | per month / per bad game | what was loaded from which raw file hash |
+
+Design notes:
+
+- **Incremental by content.** A month is reloaded only when its raw file's SHA-256 changes;
+  reloading replaces that month's games, so `ingest` is idempotent. `rebuild` produces
+  tables identical to an incremental build — `check` prints order-independent
+  fingerprints so this is verifiable.
+- **Outcome semantics.** `my_outcome` is `win`/`draw`/`loss`/`aborted`; `my_score` is NULL
+  for aborted games, so `avg(my_score)` matches Chess.com records.
+- **Time.** All timestamps are UTC. `time_spent_s` = previous clock + increment − clock;
+  daily games have no clock data.
+- **Phase** is a heuristic: endgame once ≤ 6 non-pawn, non-king pieces remain, opening for
+  the first 20 plies, middlegame otherwise.
+- **Non-standard games** (Chess960, odds) are stored with `is_standard = false` and
+  `initial_fen`; analysis should filter on `is_standard`.
+- **Indexing.** Only primary keys. DuckDB serves range filters from per-block min/max
+  zone maps, which is why ingest inserts games in `end_time` order.
+- **Schema changes** bump `SCHEMA_VERSION`; `ingest` then refuses and asks for `rebuild`.
+
+Example query — average seconds per move by phase in your blitz games:
+
+```sql
+SELECT phase, avg(time_spent_s)
+FROM moves JOIN games USING (game_id)
+WHERE is_mine AND time_class = 'blitz'
+GROUP BY phase;
 ```
 
 ### How `sync` stays incremental
@@ -86,7 +127,7 @@ data/engine_cache.duckdb           Stockfish evaluations, kept across rebuilds
 |---|---|---|
 | M0 | Scaffold, config, logging, CLI, tests | done |
 | M1 | Chess.com collection | done |
-| M2 | PGN parsing + DuckDB ETL | pending |
+| M2 | PGN parsing + DuckDB ETL | done |
 | M3 | Descriptive stats + first dashboard page | pending |
 | M4 | Stockfish analysis | pending |
 | M5 | Engine-based stats + pattern tags | pending |

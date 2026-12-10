@@ -16,6 +16,9 @@ from chesscoach import __version__
 from chesscoach.collect.client import ChessComClient, ChessComError
 from chesscoach.collect.sync import MonthStatus, sync_games
 from chesscoach.config import Config, ConfigError, load_config, parse_month
+from chesscoach.db import connect
+from chesscoach.db.checks import fingerprint, run_checks
+from chesscoach.db.ingest import IngestError, IngestReport, ingest
 from chesscoach.logging_setup import configure_logging
 
 app = typer.Typer(
@@ -114,6 +117,70 @@ def sync(
         typer.echo(f"  ! {outcome.key}: {outcome.error}", err=True)
     if report.failed:
         raise typer.Exit(code=1)
+
+
+WorkersOption = Annotated[
+    int | None, typer.Option("--workers", min=1, help="Parser processes (default: all CPUs).")
+]
+
+
+@app.command("ingest")
+def ingest_cmd(ctx: typer.Context, workers: WorkersOption = None) -> None:
+    """Load new or changed raw months into the DuckDB database."""
+    _run_ingest(ctx.obj, rebuild=False, workers=workers)
+
+
+@app.command()
+def rebuild(ctx: typer.Context, workers: WorkersOption = None) -> None:
+    """Drop the database tables and reload everything from the raw archives."""
+    _run_ingest(ctx.obj, rebuild=True, workers=workers)
+
+
+@app.command()
+def check(ctx: typer.Context) -> None:
+    """Run database integrity checks and print table fingerprints."""
+    cfg: Config = ctx.obj
+    if not cfg.paths.db_path.exists():
+        typer.echo("No database yet; run `chesscoach ingest` first.", err=True)
+        raise typer.Exit(code=1)
+    try:
+        with connect(cfg.paths.db_path, read_only=True) as con:
+            results = run_checks(con, cfg)
+            prints = fingerprint(con)
+    except ConfigError as exc:
+        typer.echo(f"Configuration error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
+    for result in results:
+        typer.echo(f"{'OK  ' if result.ok else 'FAIL'}  {result.name:<26} {result.detail}")
+    typer.echo("\n# fingerprints (rows, content hash)")
+    for table, (rows, digest) in prints.items():
+        typer.echo(f"{table:<10} {rows:>9}  {digest:016x}")
+    if not all(r.ok for r in results):
+        raise typer.Exit(code=1)
+
+
+def _run_ingest(cfg: Config, *, rebuild: bool, workers: int | None) -> None:
+    try:
+        report: IngestReport = ingest(cfg, rebuild=rebuild, workers=workers)
+    except ConfigError as exc:
+        typer.echo(f"Configuration error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    except IngestError as exc:
+        typer.echo(f"Ingest failed: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    typer.echo(
+        f"{'Rebuilt' if rebuild else 'Ingested'} {len(report.months_loaded)} month(s); "
+        f"{report.months_unchanged} unchanged"
+    )
+    typer.echo(f"  games          {report.games:>8}")
+    typer.echo(f"  moves          {report.moves:>8}")
+    typer.echo(f"  new positions  {report.new_positions:>8}")
+    typer.echo(f"  duplicates     {report.duplicates:>8}")
+    typer.echo(f"  parse errors   {report.errors:>8}")
+    if report.errors:
+        typer.echo("See the ingest_errors table for details.", err=True)
 
 
 def _display(value: Any) -> str:

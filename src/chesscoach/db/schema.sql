@@ -114,3 +114,29 @@ SELECT
 FROM games
 WHERE is_standard
 GROUP BY ALL;
+
+-- Analysis-ready game rows. Chess.com reports each player's rating *after* the game
+-- (verified: rating deltas follow the game's own result 100% of the time). Pre-game
+-- ratings are therefore reconstructed: mine from my rating change since the previous
+-- rated game in the same pool; the opponent's by assuming the change was zero-sum.
+CREATE OR REPLACE VIEW game_facts AS
+WITH rating_steps AS (
+    SELECT
+        game_id,
+        my_elo - lag(my_elo) OVER (
+            PARTITION BY rules, time_class ORDER BY end_time, game_id
+        ) AS rating_change
+    FROM games
+    WHERE rated
+)
+SELECT
+    g.*,
+    r.rating_change,
+    g.my_elo - coalesce(r.rating_change, 0)  AS my_pre_elo,
+    g.opp_elo + coalesce(r.rating_change, 0) AS opp_pre_elo,
+    opp_pre_elo - my_pre_elo                 AS rating_diff,     -- positive = stronger opponent
+    1.0 / (1.0 + pow(10.0, rating_diff / 400.0)) AS expected_score,
+    (g.ply_count + 1) // 2                   AS move_count,
+    date_trunc('month', g.end_time)          AS month
+FROM games g
+LEFT JOIN rating_steps r USING (game_id);

@@ -12,6 +12,9 @@ dependencies = [
     "chess>=1.11",
     "duckdb>=1.1",
     "pyarrow>=15",
+    "pandas>=2.2",
+    "plotly>=5.24",
+    "streamlit>=1.40",
     "python-dotenv>=1.0",
     "requests>=2.32",
     "typer>=0.12",
@@ -20,6 +23,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "mypy>=1.10",
+    "pandas-stubs",
     "pytest>=8.0",
     "responses>=0.25",
     "ruff>=0.5",
@@ -46,6 +50,8 @@ src = ["src", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+# En dash and ellipsis are deliberate in UI text (ranges, open-ended values).
+allowed-confusables = ["–", "…"]
 
 [tool.mypy]
 python_version = "3.11"
@@ -53,5 +59,5 @@ strict = true
 files = ["src", "tests"]
 
 [[tool.mypy.overrides]]
-module = ["chess.*", "pyarrow.*"]
+module = ["chess.*", "pyarrow.*", "plotly.*"]
 ignore_missing_imports = true

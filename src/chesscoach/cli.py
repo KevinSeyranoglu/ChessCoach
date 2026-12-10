@@ -6,7 +6,10 @@ Pipeline commands (sync, ingest, analyze, ...) are added milestone by milestone.
 from __future__ import annotations
 
 import dataclasses
+import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -15,7 +18,7 @@ import typer
 from chesscoach import __version__
 from chesscoach.collect.client import ChessComClient, ChessComError
 from chesscoach.collect.sync import MonthStatus, sync_games
-from chesscoach.config import Config, ConfigError, load_config, parse_month
+from chesscoach.config import CONFIG_ENV, Config, ConfigError, load_config, parse_month
 from chesscoach.db import connect
 from chesscoach.db.checks import fingerprint, run_checks
 from chesscoach.db.ingest import IngestError, IngestReport, ingest
@@ -158,6 +161,36 @@ def check(ctx: typer.Context) -> None:
         typer.echo(f"{table:<10} {rows:>9}  {digest:016x}")
     if not all(r.ok for r in results):
         raise typer.Exit(code=1)
+
+
+@app.command()
+def dashboard(
+    ctx: typer.Context,
+    port: Annotated[int, typer.Option(help="Port to serve on.")] = 8501,
+    no_browser: Annotated[
+        bool, typer.Option("--no-browser", help="Don't open a browser window.")
+    ] = False,
+) -> None:
+    """Open the analytics dashboard (Streamlit)."""
+    cfg: Config = ctx.obj
+    script = Path(__file__).parent / "dashboard" / "app.py"
+    env = dict(os.environ)
+    if cfg.source is not None:
+        env[CONFIG_ENV] = str(cfg.source)
+    cmd = [
+        sys.executable,
+        "-m",
+        "streamlit",
+        "run",
+        str(script),
+        "--server.port",
+        str(port),
+        "--server.headless",
+        str(no_browser).lower(),
+        "--browser.gatherUsageStats",
+        "false",
+    ]
+    raise typer.Exit(code=subprocess.call(cmd, env=env))
 
 
 def _run_ingest(cfg: Config, *, rebuild: bool, workers: int | None) -> None:

@@ -26,6 +26,7 @@ official binary and set `[engine].path`.
 .venv/bin/chesscoach ingest          # load new/changed months into data/chess.duckdb
 .venv/bin/chesscoach rebuild         # drop tables and reload everything from data/raw
 .venv/bin/chesscoach check           # integrity checks + table fingerprints
+.venv/bin/chesscoach dashboard       # analytics dashboard at http://localhost:8501
 .venv/bin/chesscoach --help
 ```
 
@@ -36,6 +37,7 @@ official binary and set `[engine].path`.
 | `games` | one row per game | metadata, ratings, outcome from your perspective (`my_*`/`opp_*`), opening, original PGN |
 | `moves` | one row per (game, ply) | SAN/UCI, flags, clock, time spent, phase, material balance, position keys |
 | `positions` | one row per unique position | Polyglot Zobrist key → EPD; transpositions share a key, so the engine analyses each once |
+| `game_facts` (view) | one row per game | `games` plus reconstructed pre-game ratings, `rating_diff`, Elo `expected_score`, `move_count`, `month` — use this for analysis |
 | `players` (view) | one row per opponent | games, first/last played, last rating, your average score |
 | `openings` (view) | one row per opening | standard games only |
 | `ingest_log`, `ingest_errors` | per month / per bad game | what was loaded from which raw file hash |
@@ -56,6 +58,11 @@ Design notes:
   `initial_fen`; analysis should filter on `is_standard`.
 - **Indexing.** Only primary keys. DuckDB serves range filters from per-block min/max
   zone maps, which is why ingest inserts games in `end_time` order.
+- **Ratings are post-game.** Chess.com's per-game `rating` is the rating *after* that game
+  (on the real data, rating changes follow the game's own result 100% of the time).
+  `game_facts` reconstructs pre-game ratings: mine from the change since my previous rated
+  game in the same pool, the opponent's by assuming the change was zero-sum. Expected
+  scores use these, so a result never leaks into its own prediction.
 - **Schema changes** bump `SCHEMA_VERSION`; `ingest` then refuses and asks for `rebuild`.
 
 Example query — average seconds per move by phase in your blitz games:
@@ -113,6 +120,26 @@ data/chess.duckdb                  analytical DB, rebuildable from raw/
 data/engine_cache.duckdb           Stockfish evaluations, kept across rebuilds
 ```
 
+## Dashboard
+
+`chesscoach dashboard` starts a Streamlit app. Filters in the sidebar (period, time
+control, colour, opponent pre-game rating, opening, rated-only) apply to every chart.
+
+The **Overview** page shows headline performance (score with a 95% Wilson interval and
+score relative to the Elo expectation), rating progression, score against opponent
+strength vs. the Elo curve, results by time control and colour, how games are decided,
+and month-by-month score. Every chart has a table equivalent under *Data tables*.
+
+Statistical conventions (`stats/`):
+
+- Analysis excludes aborted games and non-standard variants.
+- Scores count a draw as half a point; intervals are 95% Wilson intervals on the score.
+- "Vs. expected" = actual score − Elo expected score, in percentage points.
+- Rating-difference buckets are 10 points wide, clamped at < −40 / ≥ +40, because
+  Chess.com pairs closely (~96% of games are within ±35 points).
+- The dashboard opens short-lived read-only connections, so `ingest` can update the
+  database while it is running; cached results refresh when the database file changes.
+
 ## Development
 
 ```bash
@@ -128,7 +155,7 @@ data/engine_cache.duckdb           Stockfish evaluations, kept across rebuilds
 | M0 | Scaffold, config, logging, CLI, tests | done |
 | M1 | Chess.com collection | done |
 | M2 | PGN parsing + DuckDB ETL | done |
-| M3 | Descriptive stats + first dashboard page | pending |
+| M3 | Descriptive stats + first dashboard page | done |
 | M4 | Stockfish analysis | pending |
 | M5 | Engine-based stats + pattern tags | pending |
 | M6 | Full dashboard | pending |

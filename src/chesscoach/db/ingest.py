@@ -35,8 +35,9 @@ from chesscoach.pgn.parse import GameRow, MoveRow, ParsedGame, ParseError, parse
 log = logging.getLogger(__name__)
 
 # Bump when schema.sql changes incompatibly; an older database then needs `rebuild`.
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 _DROP_ORDER = (
+    "VIEW IF EXISTS game_facts",
     "VIEW IF EXISTS openings",
     "VIEW IF EXISTS players",
     "TABLE IF EXISTS moves",

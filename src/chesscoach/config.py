@@ -23,6 +23,8 @@ from chesscoach import __version__
 
 DEFAULT_CONFIG_FILE = Path("config.toml")
 USERNAME_ENV = "CHESSCOACH_USERNAME"
+# Config file path for processes that cannot take --config (dashboard, schedulers).
+CONFIG_ENV = "CHESSCOACH_CONFIG"
 
 _MONTH_RE = re.compile(r"^(\d{4})-(\d{2})$")
 # Chess.com usernames: letters, digits, underscore and hyphen. Validated because
@@ -123,12 +125,17 @@ class Config:
 def load_config(path: Path | None = None, env: Mapping[str, str] | None = None) -> Config:
     """Load configuration.
 
-    With ``path=None`` the file ``./config.toml`` is used if it exists, otherwise
-    defaults. An explicitly given path must exist. Pass ``env`` to bypass the real
-    environment and .env loading (used by tests).
+    With ``path=None`` the file named by $CHESSCOACH_CONFIG is used, else
+    ``./config.toml`` if it exists, otherwise defaults. An explicitly given path
+    must exist. Pass ``env`` to bypass the real environment and .env loading
+    (used by tests).
     """
     if path is not None and not path.is_file():
         raise ConfigError(f"Config file not found: {path}")
+    if path is None and env is None and os.environ.get(CONFIG_ENV):
+        path = Path(os.environ[CONFIG_ENV])
+        if not path.is_file():
+            raise ConfigError(f"Config file not found: {path} (from {CONFIG_ENV})")
     if path is None and DEFAULT_CONFIG_FILE.is_file():
         path = DEFAULT_CONFIG_FILE
 

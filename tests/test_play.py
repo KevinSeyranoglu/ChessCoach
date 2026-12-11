@@ -310,3 +310,55 @@ def test_session_coaches_the_players_mistakes(analysed: Config, fast: None) -> N
         assert "queen on h4" in game.pgn()
     finally:
         game.close()
+
+
+@needs_stockfish
+def test_board_states_never_repeat(analysed: Config, fast: None) -> None:
+    """Regression: "Look again" and take-back used to recreate an earlier board key, so
+    the next move was taken for one already handled and the board froze."""
+    fen = "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"
+    game = GameSession(analysed, PlaySettings(my_color=chess.BLACK, start_fen=fen, seed=6),
+                       Style.fallback())  # fmt: skip
+    seen = [game.version]
+    try:
+        game.try_move("d8h4")  # held back by the blunder check
+        assert game.pending is not None
+        seen.append(game.version)
+        game.cancel_pending()  # "Look again"
+        seen.append(game.version)
+        game.try_move("b8c6")  # a normal move and the engine's reply
+        seen.append(game.version)
+        assert game.take_back()
+        seen.append(game.version)
+        assert game.try_move("e1e8") is None  # illegal: still a new state
+        seen.append(game.version)
+        game.resign()
+        seen.append(game.version)
+    finally:
+        game.close()
+    assert seen == sorted(set(seen)), seen
+
+
+def test_board_move_callback(monkeypatch: pytest.MonkeyPatch) -> None:
+    import streamlit
+
+    from chesscoach.dashboard.views import play as page
+
+    class FakeGame:
+        def __init__(self) -> None:
+            self.version = 3
+            self.played: list[str] = []
+
+        def try_move(self, uci: str) -> None:
+            self.played.append(uci)
+            self.version += 1
+
+    game = FakeGame()
+    state: dict[str, object] = {"play": game, "play_id": "g", "play_board": None}
+    monkeypatch.setattr(streamlit, "session_state", state)
+    page._on_board_move()  # nothing sent yet
+    state["play_board"] = {"uci": "e2e4", "nonce": "g-3"}
+    page._on_board_move()
+    assert game.played == ["e2e4"] and game.version == 4
+    page._on_board_move()  # the same value again: stale, ignored, but the board refreshes
+    assert game.played == ["e2e4"] and game.version == 5

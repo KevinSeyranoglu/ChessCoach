@@ -1,8 +1,9 @@
 <!doctype html>
 <!--
-  Click-to-move chessboard as a Streamlit component, with no external libraries
-  (works offline). Python sends the position, the legal moves and the piece SVGs;
-  this page only draws and reports the move the user clicked as {uci, nonce}.
+  Chessboard as a Streamlit component, with no external libraries (works offline).
+  Python sends the position, the legal moves and the piece SVGs; this page draws them
+  and reports the move the user made, by click or by drag, as {uci, nonce}. The move
+  is shown at once (before Python answers) and new moves slide into place.
   It speaks Streamlit's component protocol directly through postMessage.
 
   Below the board, a Chess.com-style move list and ⏮ ◀ ▶ ⏭ buttons (also the arrow,
@@ -40,6 +41,12 @@
   #promo .opt { width: 64px; height: 64px; cursor: pointer; border-radius: 4px; }
   #promo .opt:hover { background: #e1e0d9; }
   .disabled .piece { cursor: default; }
+  #board { touch-action: none; }
+  .piece.lifted { opacity: 0.25; }
+  .piece.sliding { z-index: 2; transition: transform 160ms ease-out; }
+  #ghost { position: absolute; pointer-events: none; z-index: 5; display: none;
+           filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.35)); }
+  #ghost svg { width: 100%; height: 100%; display: block; }
   #nav { display: flex; gap: 4px; margin-top: 6px; }
   #nav button { flex: 1; height: 30px; border: 1px solid var(--grid); border-radius: 4px;
                 background: transparent; color: var(--ink); font-size: 14px; cursor: pointer; }
@@ -64,6 +71,7 @@
   <div id="wrap">
     <div id="board"></div>
     <svg id="arrows"></svg>
+    <div id="ghost"></div>
     <div id="promo"><div class="box"></div></div>
   </div>
   <div id="nav">
@@ -80,6 +88,12 @@
   let selected = null;
   let view = 0;         // plies shown on the board; history.length = the live position
   let lastNonce = null;
+  let plies = 0;        // history length at the last render, to spot new moves
+  let local = null;     // {pieces, last}: the player's move, shown before Python answers
+  let drag = null;      // {from, x, y, moved}
+  let suppressClick = false;
+  let unlockTimer = null;
+  const UNLOCK_MS = 8000;  // if no answer arrives, give the board back rather than freeze
 
   const history = () => args.history || [];
   const live = () => view === history().length;
@@ -114,7 +128,31 @@
     return (args.legal || []).filter(m => m.slice(0, 2) === from).map(m => m.slice(2, 4));
   }
 
-  function draw() {
+  function shownPieces() {
+    if (local && live()) return local.pieces;
+    const moves_ = history();
+    return parseFen(live() ? args.fen : view === 0 ? args.start_fen : moves_[view - 1].fen);
+  }
+
+  // The position after a move, for showing the player's move at once: handles
+  // castling, en passant and promotion (the move is legal: Python sent it).
+  function applyLocal(pieces, uci) {
+    const p = Object.assign({}, pieces);
+    const from = uci.slice(0, 2), to = uci.slice(2, 4), promo = uci[4];
+    const piece = p[from];
+    delete p[from];
+    if (/[Pp]/.test(piece) && from[0] !== to[0] && !p[to]) delete p[to[0] + from[1]];
+    if (/[Kk]/.test(piece) && Math.abs(FILES.indexOf(from[0]) - FILES.indexOf(to[0])) === 2) {
+      const short = to[0] === "g";
+      const rookFrom = (short ? "h" : "a") + from[1], rookTo = (short ? "f" : "d") + from[1];
+      p[rookTo] = p[rookFrom];
+      delete p[rookFrom];
+    }
+    p[to] = promo ? (piece === "P" ? promo.toUpperCase() : promo) : piece;
+    return p;
+  }
+
+  function draw(slide) {
     const board = document.getElementById("board");
     // Fit the column: never wider than the frame Streamlit gives us.
     const size = Math.floor(Math.min(args.size || 480, window.innerWidth || 480) / 8) * 8;
@@ -122,15 +160,16 @@
     board.innerHTML = "";
     applyTheme();
     const moves_ = history();
-    const fen = live() ? args.fen : view === 0 ? args.start_fen : moves_[view - 1].fen;
-    const pieces = parseFen(fen);
-    const last = (live() ? args.last_move : view > 0 ? moves_[view - 1].uci : "") || "";
+    const pieces = shownPieces();
+    const last = (local && live() ? local.last
+      : live() ? args.last_move : view > 0 ? moves_[view - 1].uci : "") || "";
     const moves = selected ? targets(selected) : [];
     const order = orderedSquares(args.orientation);
     order.forEach((sq, idx) => {
       const file = FILES.indexOf(sq[0]);
       const rank = parseInt(sq[1], 10);
       const cell = document.createElement("div");
+      cell.dataset.sq = sq;
       cell.className = "sq " + ((file + rank) % 2 === 0 ? "dark" : "light");
       if (last && (last.slice(0, 2) === sq || last.slice(2, 4) === sq)) cell.classList.add("last");
       if (sq === selected) cell.classList.add("sel");
@@ -139,7 +178,7 @@
       if (idx >= 56) cell.insertAdjacentHTML("beforeend", `<span class="coord file">${sq[0]}</span>`);
       if (pieces[sq]) {
         const p = document.createElement("div");
-        p.className = "piece";
+        p.className = "piece" + (drag && drag.moved && drag.from === sq ? " lifted" : "");
         p.innerHTML = args.pieces[pieces[sq]];
         cell.appendChild(p);
       }
@@ -147,6 +186,7 @@
       board.appendChild(cell);
     });
     document.getElementById("wrap").classList.toggle("disabled", !canMove());
+    if (slide) slidePiece(slide, order, size);
     drawArrows(size, order);
     document.getElementById("all").style.width = size + "px";
     drawNav();
@@ -154,7 +194,21 @@
     send("streamlit:setFrameHeight", { height: document.getElementById("all").offsetHeight + 4 });
   }
 
-  function canMove() { return args.interactive && live(); }
+  function canMove() { return args.interactive && live() && !local; }
+
+  // Slide the piece that just arrived on the move's target square from where it came.
+  function slidePiece(uci, order, size) {
+    const from = order.indexOf(uci.slice(0, 2)), to = order.indexOf(uci.slice(2, 4));
+    const cell = document.querySelector(`#board .sq[data-sq="${uci.slice(2, 4)}"]`);
+    const piece = cell && cell.querySelector(".piece");
+    if (from < 0 || to < 0 || !piece) return;
+    const step = size / 8;
+    const dx = (from % 8 - to % 8) * step, dy = (Math.floor(from / 8) - Math.floor(to / 8)) * step;
+    piece.style.transform = `translate(${dx}px, ${dy}px)`;
+    piece.getBoundingClientRect();  // apply the start position before transitioning
+    piece.classList.add("sliding");
+    piece.style.transform = "";
+  }
 
   // Light or dark, read from the dashboard page itself: switching Streamlit's theme
   // does not re-render components, so the colours Python chose could be stale.
@@ -231,9 +285,10 @@
   function go(ply) {
     const target = Math.max(0, Math.min(history().length, ply));
     if (target === view) return;
+    const forward = target === view + 1;
     view = target;
     selected = null;
-    draw();
+    draw(forward ? history()[target - 1].uci : null);
   }
 
   const STEPS = {
@@ -292,18 +347,70 @@
   }
 
   function onClick(sq, pieces) {
+    if (suppressClick) { suppressClick = false; return; }  // the end of a drag
     if (!canMove()) return;
     if (selected && targets(selected).includes(sq)) {
       const from = selected;
       selected = null;
-      const promos = (args.legal || []).filter(m => m.slice(0, 4) === from + sq && m.length === 5);
-      if (promos.length) { choosePromotion(from + sq, pieces[from]); return; }
-      submit(from + sq);
+      complete(from, sq, pieces, true);
       return;
     }
     selected = targets(sq).length ? sq : null;
     draw();
   }
+
+  function complete(from, to, pieces, slide) {
+    const promos = (args.legal || []).filter(m => m.slice(0, 4) === from + to && m.length === 5);
+    if (promos.length) { choosePromotion(from + to, pieces[from]); return; }
+    submit(from + to, slide);
+  }
+
+  // --- dragging (mouse and touch); a press without movement stays a click -------------
+  const boardEl = document.getElementById("board");
+  const ghost = document.getElementById("ghost");
+
+  boardEl.addEventListener("pointerdown", event => {
+    const cell = event.target.closest(".sq");
+    if (!args || !canMove() || !cell || !targets(cell.dataset.sq).length) return;
+    drag = { from: cell.dataset.sq, x: event.clientX, y: event.clientY, moved: false };
+    try { boardEl.setPointerCapture(event.pointerId); } catch (e) { /* not a live pointer */ }
+  });
+
+  boardEl.addEventListener("pointermove", event => {
+    if (!drag) return;
+    if (!drag.moved) {
+      if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) return;
+      drag.moved = true;
+      selected = drag.from;
+      draw();
+      const pieces = shownPieces();
+      ghost.innerHTML = args.pieces[pieces[drag.from]];
+    }
+    const box = document.getElementById("wrap").getBoundingClientRect();
+    const step = boardEl.offsetWidth / 8;
+    Object.assign(ghost.style, {
+      display: "block", width: step + "px", height: step + "px",
+      left: event.clientX - box.left - step / 2 + "px", top: event.clientY - box.top - step / 2 + "px",
+    });
+  });
+
+  function endDrag(event, cancelled) {
+    if (!drag) return;
+    const d = drag;
+    drag = null;
+    ghost.style.display = "none";
+    if (!d.moved) return;  // a plain click: the click handler does the rest
+    suppressClick = true;
+    setTimeout(() => { suppressClick = false; }, 0);
+    const over = cancelled ? null : document.elementFromPoint(event.clientX, event.clientY);
+    const cell = over && over.closest(".sq");
+    const to = cell && cell.dataset.sq;
+    selected = null;
+    if (to && targets(d.from).includes(to)) complete(d.from, to, shownPieces(), false);
+    else draw();
+  }
+  boardEl.addEventListener("pointerup", event => endDrag(event, false));
+  boardEl.addEventListener("pointercancel", event => endDrag(event, true));
 
   function choosePromotion(move, pawn) {
     const white = pawn === "P";
@@ -322,21 +429,30 @@
     document.getElementById("promo").style.display = "flex";
   }
 
-  function submit(uci) {
+  function submit(uci, slide) {
     send("streamlit:setComponentValue", { value: { uci: uci, nonce: args.nonce }, dataType: "json" });
-    args.interactive = false;  // wait for Python's answer
-    draw();
+    // Show the move now; the board stays locked until Python's answer arrives.
+    local = { pieces: applyLocal(shownPieces(), uci), last: uci };
+    draw(slide ? uci : null);
+    clearTimeout(unlockTimer);
+    unlockTimer = setTimeout(() => { local = null; draw(); }, UNLOCK_MS);
   }
 
   window.addEventListener("message", event => {
     if (!event.data || event.data.type !== "streamlit:render") return;
+    clearTimeout(unlockTimer);
+    const wasLive = !args || live();
     args = event.data.args;
-    // A new position from Python (a move, a take-back): jump back to the live board.
+    local = null;
+    // A new position from Python (a move, a take-back): jump back to the live board,
+    // and slide in a move that was not on the board before (the opponent's reply).
+    const grew = history().length > plies;
+    plies = history().length;
     if (args.nonce !== lastNonce || view > history().length) view = history().length;
     lastNonce = args.nonce;
     selected = null;
     document.getElementById("promo").style.display = "none";
-    draw();
+    draw(grew && wasLive && live() ? args.last_move : null);
   });
 
   window.addEventListener("resize", () => { if (args) draw(); });

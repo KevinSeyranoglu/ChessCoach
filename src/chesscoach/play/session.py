@@ -138,6 +138,9 @@ class GameSession:
         self.hints = 0
         self.book_moves = 0  # engine moves taken from the player's real opponents
         self.resigned = False
+        # Goes up on every change, including a move that was refused: the page keys the
+        # board on it, so a move is never mistaken for one it already handled.
+        self.version = 0
         self.started_at = datetime.now()
         self._turn_started = time.monotonic()
         self._hint_used = False
@@ -181,6 +184,7 @@ class GameSession:
         Returns the judgement; ``self.pending`` is set instead of playing when the blunder
         check holds the move back. Returns None for an illegal move or not my turn.
         """
+        self.version += 1
         if not self.my_turn:
             return None
         try:
@@ -219,6 +223,7 @@ class GameSession:
 
     def cancel_pending(self) -> None:
         self.pending = None
+        self.version += 1
 
     def hint(self) -> Line | None:
         if not self.my_turn:
@@ -241,6 +246,7 @@ class GameSession:
 
     def resign(self) -> None:
         self.resigned = True
+        self.version += 1
 
     # --- the engine ------------------------------------------------------------------------
 
@@ -434,6 +440,7 @@ class GameSession:
         self._new_turn()
 
     def _new_turn(self) -> None:
+        self.version += 1
         self._lines = None
         self._hint_used = False
         self._turn_started = time.monotonic()

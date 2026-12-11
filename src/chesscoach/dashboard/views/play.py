@@ -234,7 +234,7 @@ def _opponent_picker(cfg: Config) -> tuple[str, int] | None:
 
 def _game(game: GameSession) -> None:
     style: Style = st.session_state["play_style"]
-    nonce = f"{st.session_state['play_id']}-{len(game.records)}-{game.pending is not None}"
+    nonce = _nonce(game)
     board_col, side = st.columns([6, 5], gap="large")
 
     with board_col:
@@ -249,7 +249,7 @@ def _game(game: GameSession) -> None:
             arrows.append([reply[:2], reply[2:4], THREAT_ARROW])
         last = game.board.peek().uci() if game.board.move_stack else None
         interactive = game.my_turn and pending is None
-        value = _board(
+        _board(
             fen=game.board.fen(),
             orientation="white" if game.settings.my_color == chess.WHITE else "black",
             legal=[m.uci() for m in game.board.legal_moves] if interactive else [],
@@ -264,12 +264,8 @@ def _game(game: GameSession) -> None:
             colors=_colors(),
             key="play_board",
             default=None,
+            on_change=_on_board_move,
         )
-        if value and value.get("nonce") == nonce and st.session_state.get("play_done") != nonce:
-            st.session_state["play_done"] = nonce
-            with st.spinner("Thinking…"):
-                game.try_move(value["uci"])
-            st.rerun()
 
     with side:
         _status(game, style)
@@ -281,6 +277,28 @@ def _game(game: GameSession) -> None:
 
     if game.over:
         _finished(game)
+
+
+def _nonce(game: GameSession) -> str:
+    """Identifies the board state the player is moving from; never repeats in a game."""
+    return f"{st.session_state['play_id']}-{game.version}"
+
+
+def _on_board_move() -> None:
+    """Runs before the page is drawn, so a move shows in a single run of the script.
+
+    A move made on an older board (its nonce no longer matches) is dropped; ``try_move``
+    is still what bumps the version, so the board always gets fresh arguments and never
+    waits for an answer that will not come.
+    """
+    game: GameSession | None = st.session_state.get("play")
+    value = st.session_state.get("play_board")
+    if game is None or not isinstance(value, dict):
+        return
+    if value.get("nonce") == _nonce(game):
+        game.try_move(str(value.get("uci", "")))
+    else:
+        game.version += 1
 
 
 def _status(game: GameSession, style: Style) -> None:

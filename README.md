@@ -206,10 +206,23 @@ remains the largest bucket.
 `chesscoach dashboard` starts a Streamlit app. Filters in the sidebar (period, time
 control, colour, opponent pre-game rating, opening, rated-only) apply to every chart.
 
-The **Overview** page shows headline performance (score with a 95% Wilson interval and
-score relative to the Elo expectation), rating progression, score against opponent
-strength vs. the Elo curve, results by time control and colour, how games are decided,
-and month-by-month score. Every chart has a table equivalent under *Data tables*.
+Pages (`dashboard/views/`):
+
+| Page | What it answers |
+|---|---|
+| **Overview** | Score vs. Elo expectation (95% interval), rating progression, score vs. opponent strength, results by time control and colour, how games end, month by month. |
+| **Openings** | Opening quality vs. outcome: your win% after move 10 against your score vs. expected, so "the opening leaves me worse" separates from "I lose good positions later"; repertoire table; drill-down to named variations with intervals. |
+| **Mistakes** | Blunders / mistakes / inaccuracies per game vs. opponents; mistake patterns ranked by win% lost per game, with rate vs. opponents and decided losses; errors by phase; converting / saving positions; recent examples of each pattern, linked to the explorer. |
+| **Engine analysis** | Game accuracy and ACPL vs. opponents, move-quality distribution, accuracy distribution, accuracy by time control and result; any recent game's evaluation graph with its errors. |
+| **Time management** | How often each side falls under 10% of the clock and what it costs; median clock left by move number; error rate by clock left and by thinking time. |
+| **Opponents** | Results by opponent rating band against the Elo curve, accuracies per band; most-played opponents linked to their games. |
+| **Progress** | Last N games vs. the N before (score, accuracy, blunders, time trouble); rolling-100-game accuracy (with opponents as baseline), blunders and time trouble; monthly table. |
+| **Game explorer** | Search by opponent or opening, filter by result; replay a game on a board (last move highlighted, optional engine best-move arrow), evaluation graph with errors marked, per-move class, pattern tags, engine line and clock. Links: `explorer?game=<id>` and `explorer?q=<text>`. |
+
+Charts follow the data-viz palette: time controls keep fixed colours, win/draw/loss and
+move quality (best → blunder) use a blue/grey/red diverging scale validated per theme,
+and "you vs. opponents" is blue vs. neutral grey. Engine-based pages need
+`chesscoach analyze`; they say so if it has not run.
 
 Statistical conventions (`stats/`):
 
@@ -239,7 +252,7 @@ Statistical conventions (`stats/`):
 | M3 | Descriptive stats + first dashboard page | done |
 | M4 | Stockfish analysis | done |
 | M5 | Engine-based stats + pattern tags | done |
-| M6 | Full dashboard | pending |
+| M6 | Full dashboard (8 pages) | done |
 | M7 | Claude coach | pending |
 | M8 | Knowledge base (RAG) | pending |
 | M9 | Automated updates + reports | pending |

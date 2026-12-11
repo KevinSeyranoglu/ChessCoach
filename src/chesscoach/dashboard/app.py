@@ -2,11 +2,22 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import streamlit as st
 
 from chesscoach.config import ConfigError
 from chesscoach.dashboard import common
-from chesscoach.dashboard.views import overview
+from chesscoach.dashboard.views import (
+    engine,
+    explorer,
+    mistakes,
+    openings,
+    opponents,
+    overview,
+    progress,
+    time_mgmt,
+)
 
 st.set_page_config(page_title="ChessCoach", page_icon="♟️", layout="wide")
 
@@ -20,15 +31,27 @@ if not cfg.paths.db_path.exists():
     st.stop()
 
 flt = common.sidebar_filters()
-page = st.navigation(
-    [
-        st.Page(
-            lambda: overview.render(flt),
-            title="Overview",
-            icon=":material/insights:",
-            url_path="overview",
-            default=True,
-        ),
-    ]
-)
+PAGES = [
+    (overview, "Overview", ":material/insights:", "overview"),
+    (openings, "Openings", ":material/menu_book:", "openings"),
+    (mistakes, "Mistakes", ":material/report:", "mistakes"),
+    (engine, "Engine analysis", ":material/memory:", "engine"),
+    (time_mgmt, "Time management", ":material/timer:", "time"),
+    (opponents, "Opponents", ":material/groups:", "opponents"),
+    (progress, "Progress", ":material/trending_up:", "progress"),
+    (explorer, "Game explorer", ":material/search:", "explorer"),
+]
+
+
+def _page(view: Any, title: str, icon: str, path: str) -> Any:
+    return st.Page(
+        lambda: view.render(flt),
+        title=title,
+        icon=icon,
+        url_path=path,
+        default=path == "overview",
+    )
+
+
+page = st.navigation([_page(*spec) for spec in PAGES])
 page.run()

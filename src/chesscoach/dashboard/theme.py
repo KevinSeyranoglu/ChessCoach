@@ -3,7 +3,11 @@
 Colours follow the reference data-viz palette: categorical slots in fixed order,
 selected separately for light and dark surfaces. Time classes own a fixed slot
 (colour follows the entity, so filtering never repaints a series). Win/draw/loss
-is a polarity, so it uses the diverging pair: blue / neutral grey / red.
+is a polarity, so it uses the diverging pair: blue / neutral grey / red. Move
+quality (best ... blunder) is an ordered polarity: a diverging scale, blue arm for
+good moves, grey midpoint, red arm for errors; each arm was validated as a one-hue
+ordinal ramp per mode. "Me vs opponents" puts me in the first series colour and the
+opponents, as the baseline, in neutral grey.
 """
 
 from __future__ import annotations
@@ -26,6 +30,9 @@ _PALETTES: dict[str, dict[str, Any]] = {
         "baseline": "#c3c2b7",
         "surface": "#fcfcfb",
         "band": "rgba(42,120,214,0.16)",
+        "me": "#2a78d6",
+        "opponent": "#898781",
+        "quality": ["#1c5cab", "#6da7ec", "#c3c2b7", "#ea8584", "#e34948", "#a3201f"],
     },
     "dark": {
         "series": ["#3987e5", "#d95926", "#199e70", "#c98500"],
@@ -39,6 +46,9 @@ _PALETTES: dict[str, dict[str, Any]] = {
         "baseline": "#383835",
         "surface": "#1a1a19",
         "band": "rgba(57,135,229,0.22)",
+        "me": "#3987e5",
+        "opponent": "#898781",
+        "quality": ["#86b6ef", "#256abf", "#6f6e68", "#a83837", "#e66767", "#f2a3a3"],
     },
 }
 TIME_CLASS_SLOT = {"rapid": 0, "blitz": 1, "bullet": 2, "daily": 3}
@@ -104,3 +114,15 @@ def style(
         automargin=True,
     )
     return fig
+
+
+QUALITY_ORDER = ("best", "excellent", "good", "inaccuracy", "mistake", "blunder")
+
+
+def quality_color(classification: str) -> str:
+    colors: list[str] = palette()["quality"]
+    return colors[QUALITY_ORDER.index(classification)]
+
+
+def who_color(who: str) -> str:
+    return str(palette()["me" if who == "me" else "opponent"])

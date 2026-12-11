@@ -375,6 +375,8 @@ def _monthly_games_chart(df: pd.DataFrame) -> go.Figure:
 
 
 def _results_table(df: pd.DataFrame, labels: pd.Series) -> pd.DataFrame:
+    if not len(df):
+        return pd.DataFrame()
     out = pd.DataFrame(
         {
             "Group": labels.to_numpy(),

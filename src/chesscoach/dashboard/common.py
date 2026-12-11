@@ -18,7 +18,7 @@ import streamlit as st
 
 from chesscoach.config import Config, load_config
 from chesscoach.db import connect
-from chesscoach.stats import queries
+from chesscoach.stats import explore, profile, queries
 from chesscoach.stats.filters import GameFilter
 
 PERIODS: dict[str, int | None] = {
@@ -29,6 +29,7 @@ PERIODS: dict[str, int | None] = {
     "Custom range": -1,
 }
 ALL_OPENINGS = "All openings"
+_MODULES = {"queries": queries, "profile": profile, "explore": explore}
 
 
 @st.cache_resource
@@ -45,12 +46,16 @@ def _stamp(db_path: Path) -> float:
 @st.cache_data(show_spinner=False, max_entries=512)
 def _cached(name: str, db_path: str, stamp: float, args: tuple[Any, ...]) -> Any:
     del stamp  # part of the cache key only
+    module, _, func = name.rpartition(".")
     with connect(Path(db_path), read_only=True) as con:
-        return getattr(queries, name)(con, *args)
+        return getattr(_MODULES[module or "queries"], func)(con, *args)
 
 
 def query(name: str, *args: Any) -> Any:
-    """Run ``stats.queries.<name>(con, *args)`` with caching."""
+    """Run ``stats.<module>.<func>(con, *args)`` with caching.
+
+    ``name`` is ``func`` (from ``stats.queries``) or ``profile.func`` / ``explore.func``.
+    """
     db_path = get_config().paths.db_path
     try:
         return _cached(name, str(db_path), _stamp(db_path), args)
@@ -87,6 +92,7 @@ def sidebar_filters() -> GameFilter:
             "Colour", ["Both", "White", "Black"], default="Both", key="f_color"
         )
         lo_bound, hi_bound = int(opts["opp_elo_min"]), int(opts["opp_elo_max"])
+        hi_bound = max(hi_bound, lo_bound + 25)  # a slider needs two distinct ends
         lo, hi = st.slider(
             "Opponent rating (pre-game)",
             lo_bound,
@@ -128,3 +134,20 @@ def describe(f: GameFilter) -> str:
     if f.rated_only:
         parts.append("rated only")
     return " · ".join(parts) if parts else "All standard games"
+
+
+@st.cache_data(show_spinner=False)
+def _analysed(db_path: str, stamp: float) -> bool:
+    del stamp
+    with connect(Path(db_path), read_only=True) as con:
+        tables = {r[0] for r in con.execute("SELECT table_name FROM duckdb_tables()").fetchall()}
+    return "game_accuracy" in tables
+
+
+def require_analysis() -> bool:
+    """True if engine analysis exists; otherwise explain how to create it."""
+    db_path = get_config().paths.db_path
+    if _analysed(str(db_path), _stamp(db_path)):
+        return True
+    st.info("This page needs engine analysis. Run `chesscoach analyze` first.")
+    return False

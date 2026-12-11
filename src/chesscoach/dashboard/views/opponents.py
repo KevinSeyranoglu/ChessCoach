@@ -1,0 +1,123 @@
+"""Opponents page: results by opponent strength, and the people you play most."""
+
+from __future__ import annotations
+
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+
+from chesscoach.dashboard import theme
+from chesscoach.dashboard.common import describe, query
+from chesscoach.stats.filters import GameFilter
+
+BAND = 100
+
+
+def render(f: GameFilter) -> None:
+    st.title("Opponents")
+    st.caption(describe(f))
+    bands: pd.DataFrame = query("profile.opponent_bands", f, BAND)
+    if not len(bands):
+        st.info("No rated opponents in this selection.")
+        return
+
+    st.subheader("Results by opponent rating")
+    st.caption(
+        f"Opponents grouped in {BAND}-point bands of their pre-game rating (bands with "
+        "10+ games). Dots: your score with 95% interval; dotted line: what Elo predicts "
+        "from the actual rating gaps in that band."
+    )
+    st.plotly_chart(_band_chart(bands), width="stretch", theme=None)
+    st.dataframe(
+        pd.DataFrame(
+            {
+                "Opponent rating": [f"{b}–{b + BAND - 1}" for b in bands["band"]],
+                "Games": bands["games"],
+                "W": bands["wins"],
+                "D": bands["draws"],
+                "L": bands["losses"],
+                "Score": bands["score"],
+                "Expected": bands["expected"],
+                "Avg. gap (opp - you)": bands["avg_rating_diff"].round(0),
+                "Your accuracy": bands["my_accuracy"].round(1),
+                "Their accuracy": bands["opp_accuracy"].round(1),
+            }
+        ),
+        hide_index=True,
+        column_config={
+            "Score": st.column_config.NumberColumn(format="percent"),
+            "Expected": st.column_config.NumberColumn(format="percent"),
+        },
+    )
+
+    st.subheader("Opponents you have played most")
+    min_games = st.select_slider("Minimum games", options=[2, 3, 5, 10], value=3)
+    frequent: pd.DataFrame = query("profile.frequent_opponents", f, min_games)
+    if not len(frequent):
+        st.info("No opponent with that many games in this selection.")
+        return
+    st.dataframe(
+        pd.DataFrame(
+            {
+                "Opponent": frequent["opponent"],
+                "Games": frequent["games"],
+                "W": frequent["wins"],
+                "D": frequent["draws"],
+                "L": frequent["losses"],
+                "Score": frequent["score"],
+                "Their latest rating": frequent["last_rating"],
+                "Last played": frequent["last_played"],
+                "Games list": [f"explorer?q={o}" for o in frequent["opponent"]],
+            }
+        ),
+        hide_index=True,
+        column_config={
+            "Score": st.column_config.NumberColumn(format="percent"),
+            "Games list": st.column_config.LinkColumn(
+                "Games", display_text="Show games", help="Open in the Game explorer (new tab)"
+            ),
+        },
+    )
+
+
+def _band_chart(df: pd.DataFrame) -> go.Figure:
+    p = theme.palette()
+    x = df["band"] + BAND / 2
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=x,
+            y=df["expected"],
+            mode="lines",
+            name="Expected (Elo)",
+            line={"color": p["ink_secondary"], "width": 2, "dash": "dot"},
+            hovertemplate="Expected %{y:.1%}<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=x,
+            y=df["score"],
+            mode="markers",
+            name="Your score",
+            marker={"color": p["me"], "size": 10, "line": {"color": p["surface"], "width": 2}},
+            error_y={
+                "type": "data",
+                "symmetric": False,
+                "array": df["ci_high"] - df["score"],
+                "arrayminus": df["score"] - df["ci_low"],
+                "color": p["me"],
+                "thickness": 2,
+                "width": 0,
+            },
+            customdata=df[["band", "games"]].to_numpy(),
+            hovertemplate=(
+                "Opponents %{customdata[0]}+ · %{customdata[1]:,} games<br>"
+                "Score %{y:.1%}<extra></extra>"
+            ),
+        )
+    )
+    theme.style(fig, height=360, x_title="Opponent rating", y_title="Score", y_percent=True)
+    fig.update_layout(hovermode="x unified")
+    fig.update_yaxes(range=[0, 1])
+    return fig

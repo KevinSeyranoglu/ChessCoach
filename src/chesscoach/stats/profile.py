@@ -16,7 +16,9 @@ from typing import Any
 import duckdb
 import pandas as pd
 
+from chesscoach.engine.scores import CATEGORIES as CLASSES
 from chesscoach.stats.filters import GameFilter
+from chesscoach.stats.metrics import add_intervals
 
 WINNING = 80.0  # win% treated as "winning" (about +3.8 pawns)
 LOSING = 100.0 - WINNING
@@ -294,4 +296,213 @@ def opening_outcomes(
         ORDER BY games DESC
         """,
         {**params, "min_games": min_games},
+    )
+
+
+# --- dashboard aggregates -----------------------------------------------------------
+
+_RESULTS = """
+    count(*)                                     AS games,
+    count(*) FILTER (WHERE g.my_outcome = 'win')  AS wins,
+    count(*) FILTER (WHERE g.my_outcome = 'draw') AS draws,
+    count(*) FILTER (WHERE g.my_outcome = 'loss') AS losses,
+    avg(g.my_score)                              AS score,
+    avg(g.expected_score)                        AS expected
+"""
+
+
+def _with_intervals(df: pd.DataFrame) -> pd.DataFrame:
+    return add_intervals(df) if len(df) else df
+
+
+def quality_distribution(con: duckdb.DuckDBPyConnection, f: GameFilter) -> pd.DataFrame:
+    """Share of moves in each classification, me vs opponents."""
+    where, params = f.sql("g")
+    return _df(
+        con,
+        f"""
+        SELECT {_WHO} AS who, mf.classification, count(*) AS moves,
+               count(*) / sum(count(*)) OVER (PARTITION BY mf.is_mine) AS share
+        FROM move_facts mf JOIN game_facts g USING (game_id)
+        WHERE {where}
+        GROUP BY mf.is_mine, mf.classification
+        ORDER BY who, list_position({list(CLASSES)}, mf.classification)
+        """,
+        params,
+    )
+
+
+def accuracy_by_game(con: duckdb.DuckDBPyConnection, f: GameFilter) -> pd.DataFrame:
+    """One row per analysed game in time order: accuracies and my error counts."""
+    where, params = f.sql("g")
+    return _df(
+        con,
+        f"""
+        SELECT g.game_id, g.end_time, g.time_class, g.my_outcome, g.my_score,
+               a.my_accuracy, a.opp_accuracy, a.my_acpl, a.opp_acpl,
+               count(*) FILTER (WHERE mf.is_mine AND mf.classification = 'blunder')
+                   AS my_blunders,
+               count(*) FILTER (WHERE mf.is_mine AND mf.classification IN {ERRORS})
+                   AS my_errors,
+               min(mf.clock_share) FILTER (WHERE mf.is_mine) AS my_min_clock
+        FROM game_facts g
+        JOIN game_accuracy a USING (game_id)
+        JOIN move_facts mf USING (game_id)
+        WHERE {where}
+        GROUP BY ALL ORDER BY g.end_time
+        """,
+        params,
+    )
+
+
+def opening_lines(
+    con: duckdb.DuckDBPyConnection, f: GameFilter, family: str, min_games: int = 5
+) -> pd.DataFrame:
+    """Results per named variation within one opening family (all games, analysed or not)."""
+    where, params = f.sql("g")
+    df = _df(
+        con,
+        f"""
+        SELECT coalesce(g.opening_name, g.opening_family) AS line, g.my_color AS color,
+               {_RESULTS},
+               avg(a.my_accuracy) AS my_accuracy
+        FROM game_facts g LEFT JOIN game_accuracy a USING (game_id)
+        WHERE {where} AND g.opening_family = $family
+        GROUP BY ALL HAVING count(*) >= $min_games
+        ORDER BY games DESC
+        """,
+        {**params, "family": family, "min_games": min_games},
+    )
+    return _with_intervals(df)
+
+
+def clock_curve(con: duckdb.DuckDBPyConnection, f: GameFilter, max_move: int = 60) -> pd.DataFrame:
+    """Median clock left (share of base time) after each move number, me vs opponents."""
+    where, params = f.sql("g")
+    return _df(
+        con,
+        f"""
+        SELECT (mf.ply + 1) // 2 AS move_number, {_WHO} AS who,
+               median(mf.clock_s / mf.base_s) AS clock_share, count(*) AS moves
+        FROM move_facts mf JOIN game_facts g USING (game_id)
+        WHERE {where} AND mf.base_s > 0 AND mf.clock_s IS NOT NULL
+          AND (mf.ply + 1) // 2 <= $max_move
+        GROUP BY ALL HAVING count(*) >= 30
+        ORDER BY move_number, who
+        """,
+        {**params, "max_move": max_move},
+    )
+
+
+def time_trouble(con: duckdb.DuckDBPyConnection, f: GameFilter) -> pd.DataFrame:
+    """Per time class: how often each side drops under 10% of base time, and the outcome."""
+    where, params = f.sql("g")
+    return _df(
+        con,
+        f"""
+        WITH per_game AS (
+            SELECT g.game_id, g.time_class, g.my_score, g.my_outcome, g.end_reason,
+                   min(mf.clock_s / mf.base_s) FILTER (WHERE mf.is_mine)     AS my_min,
+                   min(mf.clock_s / mf.base_s) FILTER (WHERE NOT mf.is_mine) AS opp_min
+            FROM move_facts mf JOIN game_facts g USING (game_id)
+            WHERE {where} AND mf.base_s > 0 AND mf.clock_s IS NOT NULL
+            GROUP BY ALL
+        )
+        SELECT time_class, count(*) AS games,
+               avg((my_min < 0.1)::INT)  AS my_trouble_rate,
+               avg((opp_min < 0.1)::INT) AS opp_trouble_rate,
+               avg(my_score) FILTER (WHERE my_min < 0.1)  AS score_in_my_trouble,
+               avg(my_score) FILTER (WHERE my_min >= 0.1) AS score_otherwise,
+               count(*) FILTER (WHERE my_outcome = 'loss' AND end_reason = 'timeout')
+                   AS lost_on_time,
+               count(*) FILTER (WHERE my_outcome = 'win' AND end_reason = 'timeout')
+                   AS won_on_time
+        FROM per_game
+        GROUP BY time_class ORDER BY games DESC
+        """,
+        params,
+    )
+
+
+def opponent_bands(con: duckdb.DuckDBPyConnection, f: GameFilter, width: int = 100) -> pd.DataFrame:
+    """Results and accuracies by the opponent's absolute pre-game rating band."""
+    where, params = f.sql("g")
+    df = _df(
+        con,
+        f"""
+        SELECT (floor(g.opp_pre_elo / $width) * $width)::INTEGER AS band, {_RESULTS},
+               avg(g.opp_pre_elo - g.my_pre_elo) AS avg_rating_diff,
+               avg(a.my_accuracy) AS my_accuracy, avg(a.opp_accuracy) AS opp_accuracy
+        FROM game_facts g LEFT JOIN game_accuracy a USING (game_id)
+        WHERE {where} AND g.opp_pre_elo IS NOT NULL
+        GROUP BY band HAVING count(*) >= 10
+        ORDER BY band
+        """,
+        {**params, "width": width},
+    )
+    return _with_intervals(df)
+
+
+def frequent_opponents(
+    con: duckdb.DuckDBPyConnection, f: GameFilter, min_games: int = 3
+) -> pd.DataFrame:
+    where, params = f.sql("g")
+    df = _df(
+        con,
+        f"""
+        SELECT g.opponent, {_RESULTS},
+               arg_max(g.opp_pre_elo, g.end_time) AS last_rating,
+               max(g.end_time)::DATE AS last_played
+        FROM game_facts g
+        WHERE {where}
+        GROUP BY g.opponent HAVING count(*) >= $min_games
+        ORDER BY games DESC, last_played DESC
+        LIMIT 50
+        """,
+        {**params, "min_games": min_games},
+    )
+    return _with_intervals(df)
+
+
+def recent_vs_previous(con: duckdb.DuckDBPyConnection, f: GameFilter, n: int) -> pd.DataFrame:
+    """My last ``n`` analysed games against the ``n`` before them."""
+    where, params = f.sql("g")
+    return _df(
+        con,
+        f"""
+        WITH per_game AS (
+            SELECT g.game_id, g.end_time, g.my_score, g.expected_score, g.opp_pre_elo,
+                   a.my_accuracy, a.opp_accuracy, a.my_acpl,
+                   count(*) FILTER (WHERE mf.is_mine AND mf.classification = 'blunder')
+                       AS blunders,
+                   count(*) FILTER (WHERE mf.is_mine AND mf.classification IN {ERRORS})
+                       AS errors,
+                   coalesce(min(mf.clock_share) FILTER (WHERE mf.is_mine) < 0.1, false)
+                       AS time_trouble
+            FROM game_facts g
+            JOIN game_accuracy a USING (game_id)
+            JOIN move_facts mf USING (game_id)
+            WHERE {where}
+            GROUP BY ALL
+        ), ranked AS (
+            SELECT *, row_number() OVER (ORDER BY end_time DESC, game_id) AS rn
+            FROM per_game
+        )
+        SELECT CASE WHEN rn <= $n THEN 'recent' ELSE 'previous' END AS period,
+               count(*)                   AS games,
+               min(end_time)::DATE        AS first_day,
+               max(end_time)::DATE        AS last_day,
+               avg(my_score)              AS score,
+               avg(expected_score)        AS expected,
+               avg(my_accuracy)           AS my_accuracy,
+               avg(opp_accuracy)          AS opp_accuracy,
+               avg(my_acpl)               AS my_acpl,
+               avg(blunders)              AS blunders_per_game,
+               avg(errors)                AS errors_per_game,
+               avg(time_trouble::INT)     AS time_trouble_rate,
+               avg(opp_pre_elo)           AS avg_opp_elo
+        FROM ranked WHERE rn <= 2 * $n
+        GROUP BY period ORDER BY period DESC
+        """,
+        {**params, "n": n},
     )

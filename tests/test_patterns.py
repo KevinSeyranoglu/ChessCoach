@@ -205,3 +205,51 @@ def test_profile_queries(ingested: Config) -> None:
 
         assert len(profile.accuracy_trend(con, f, min_games=1)) == 1
         assert profile.opening_outcomes(con, f, min_games=1).empty  # all games < 20 plies
+
+
+def test_dashboard_queries(ingested: Config) -> None:
+    write_cache(ingested, fake_evals(ingested))
+    derive_analysis(ingested)
+    f = GameFilter()
+    with connect(ingested.paths.db_path, read_only=True) as con:
+        quality = profile.quality_distribution(con, f)
+        for who in ("me", "opponent"):
+            assert quality[quality["who"] == who]["share"].sum() == pytest.approx(1.0)
+
+        by_game = profile.accuracy_by_game(con, f)
+        assert len(by_game) == 3 and by_game["end_time"].is_monotonic_increasing
+
+        assert len(profile.opening_lines(con, f, "Kings Pawn Opening", 1)) >= 1
+        assert profile.time_trouble(con, f).empty  # the test games carry no clocks
+        assert profile.clock_curve(con, f).empty  # fewer than 30 games per move
+        assert profile.opponent_bands(con, f).empty  # under 10 games per band
+        assert profile.frequent_opponents(con, f, 1)["games"].tolist() == [3]
+
+        comp = profile.recent_vs_previous(con, f, 1)
+        assert comp["period"].tolist() == ["recent", "previous"]
+        assert comp["games"].tolist() == [1, 1]
+
+
+def test_explore_queries(ingested: Config) -> None:
+    from chesscoach.stats import explore
+
+    write_cache(ingested, fake_evals(ingested))
+    derive_analysis(ingested)
+    f = GameFilter()
+    with connect(ingested.paths.db_path, read_only=True) as con:
+        games = explore.game_list(con, f)
+        assert games["game_id"].tolist() == ["g3", "g2", "g1"]  # newest first
+        assert explore.game_list(con, f, search="nobody").empty
+        assert explore.game_list(con, f, outcomes=("loss",)).empty
+
+        header = explore.game_header(con, "g3")
+        assert header is not None and header["my_accuracy"] is not None
+        assert explore.game_header(con, "missing") is None
+
+        moves = explore.game_moves(con, "g3")
+        assert moves["ply"].tolist() == [1, 2, 3, 4, 5]
+        assert moves["white_win"].between(0, 100).all()
+        assert moves.iloc[0]["epd_before"].startswith("rnbqkbnr/pppppppp")
+
+        for tag in TAGS:
+            explore.tag_examples(con, f, tag)

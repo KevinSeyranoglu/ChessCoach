@@ -1,6 +1,6 @@
 # Local data: raw archives, databases and reports are personal and rebuildable
-data/
-reports/
+/data/
+/reports/
 *.duckdb
 *.duckdb.wal
 

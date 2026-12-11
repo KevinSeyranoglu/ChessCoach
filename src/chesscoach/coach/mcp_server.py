@@ -33,7 +33,7 @@ log = logging.getLogger(__name__)
 
 SERVER_NAME = "chesscoach"
 CLIENT_MODEL = "mcp-client"  # the model runs in the MCP client; we never learn which
-SESSION_KINDS = ("ask", "review", "weaknesses", "plan", "chat")
+SESSION_KINDS = ("ask", "review", "weaknesses", "plan", "chat", "report")
 WRITES = {"save_recommendation", "update_recommendation", "log_session"}
 
 MCP_NOTE = """
@@ -72,6 +72,17 @@ PROMPTS: list[types.Prompt] = [
         arguments=[
             types.PromptArgument(
                 name="game_id", description="Game id, or 'latest' (default).", required=False
+            )
+        ],
+    ),
+    types.Prompt(
+        name="report",
+        description="Go through a period report: what changed, why, priorities for next week.",
+        arguments=[
+            types.PromptArgument(
+                name="period",
+                description="week (default), last-week, month, last-month or YYYY-MM.",
+                required=False,
             )
         ],
     ),
@@ -163,6 +174,8 @@ async def serve(cfg: Config) -> None:
 def prompt_text(name: str, args: dict[str, str]) -> str:
     if name == "review":
         return PRESETS["review"].format(game_id=args.get("game_id") or "latest")
+    if name == "report":
+        return PRESETS["report"].format(period=args.get("period") or "week")
     if name == "weaknesses":
         return PRESETS["weaknesses"]
     if name == "plan":

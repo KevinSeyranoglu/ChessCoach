@@ -45,6 +45,11 @@ official binary and set `[engine].path`.
 .venv/bin/chesscoach kb search "opposition king pawn"
 .venv/bin/chesscoach kb verify "exact words to check"
 .venv/bin/chesscoach kb sources            # every source with its licence and status
+.venv/bin/chesscoach update                # sync + ingest + analyse new games + reports
+.venv/bin/chesscoach report week           # or last-week, month, last-month, 2026-11 (--print)
+.venv/bin/chesscoach coach report week     # the coach goes through a report (API)
+.venv/bin/chesscoach schedule show         # the daily systemd timer, without installing it
+.venv/bin/chesscoach schedule install --at 07:00   # then: schedule status / schedule remove
 .venv/bin/chesscoach --help
 ```
 
@@ -341,6 +346,45 @@ switched on in `sources.toml` where they are public domain.
 Tools added to the coach: `search_knowledge`, `get_opening_reference`, `verify_quote`
 (19 tools via MCP, including `log_session`).
 
+## Automatic updates and reports
+
+`chesscoach update` runs the whole loop (`pipeline/update.py`): **sync** new Chess.com
+archives → **ingest** changed months → **analyse** positions not yet evaluated (normally
+just the new games; this also refreshes move analysis, accuracy and tags) → **reports**.
+On the real data a day's games take about 30 s. Steps are isolated: if Chess.com is
+unreachable the rest still runs, and a failure is reported (exit code 1) rather than
+hidden. A lock file stops a scheduled run and a manual one from overlapping (exit 3).
+
+**Reports** (`reports/2026-W50.md`, `reports/2026-12.md`; `reports/build.py`) are plain
+Markdown built from the database alone, so they need no API:
+
+- results, score vs. rating expectation (with a 95% interval) and rating change;
+- engine measures (accuracy, ACPL, blunders and errors per game, score, time trouble)
+  against the **previous 90 days**;
+- **emerging weaknesses and improvements**: mistake patterns whose rate changed, tested
+  with an exact Poisson test against the baseline rate (flagged only if p < 0.05, the
+  rate changed by 25% or more and there are 5+ occurrences); the costliest patterns;
+- openings of the period, with ⚠ on 5+ games at 35% or less;
+- **follow-up on coaching recommendations**: for each open recommendation, the matching
+  measure since it was made vs. the 90 days before (blunders per game for tactics, time
+  trouble for time management, accuracy otherwise);
+- five puzzles from the period's own mistakes (one per game), solutions at the end.
+
+Means are compared with Welch tests and shares with two-proportion tests
+(`stats/trends.py`); with fewer than 10 analysed games nothing is flagged. Each
+`update` rewrites the current week's and month's reports and finalises the previous
+ones once, after they end.
+
+**The coach reads reports too**: `get_report` tool, `/mcp__chesscoach__report` in
+Claude Code (no API key) or `chesscoach coach report` with the API. It explains what
+changed, looks at the games behind it and sets priorities for the next week.
+
+**Scheduling.** `chesscoach schedule install` writes a systemd *user* service and timer
+(no root) that run `chesscoach update --notify` daily at low CPU and I/O priority;
+`Persistent=true` catches up after the computer was off. `--notify` shows a desktop
+notification with the week's headline. `schedule show` prints the units first;
+`schedule remove` undoes it.
+
 ## Development
 
 ```bash
@@ -362,4 +406,4 @@ Tools added to the coach: `search_knowledge`, `get_opening_reference`, `verify_q
 | M6 | Full dashboard (8 pages) | done |
 | M7 | Claude coach (API + MCP for Claude Code) | done |
 | M8 | Knowledge base (RAG) | done |
-| M9 | Automated updates + reports | pending |
+| M9 | Automated updates + reports | done |

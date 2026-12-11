@@ -90,6 +90,12 @@ the player's own results from get_openings.
 Write in Markdown, concise and well structured; headings only for longer reports."""
 
 PRESETS: dict[str, str] = {
+    "report": (
+        "Read my report for {period} with get_report. Explain in plain words what went well, "
+        "what got worse and what is just noise, look at one or two of the games behind the "
+        "most important change, and set 1-3 priorities for the coming week. Follow up on "
+        "open recommendations and save any new ones."
+    ),
     "review": (
         "Review my game {game_id}. Find the turning points and explain my mistakes and "
         "missed opportunities: what I played, what I should have played and why, and "

@@ -442,6 +442,19 @@ def coach_review(
     _ask(ctx.obj, PRESETS["review"].format(game_id=game_id), "review")
 
 
+@coach_app.command("report")
+def coach_report(
+    ctx: typer.Context,
+    period: Annotated[
+        str, typer.Argument(help="week, last-week, month, last-month or YYYY-MM.")
+    ] = "week",
+) -> None:
+    """Have the coach go through a period report and set priorities for next week."""
+    from chesscoach.coach.agent import PRESETS
+
+    _ask(ctx.obj, PRESETS["report"].format(period=period), "report")
+
+
 @coach_app.command("weaknesses")
 def coach_weaknesses(ctx: typer.Context) -> None:
     """Your weaknesses across all games, ranked by frequency and impact."""
@@ -605,6 +618,141 @@ def kb_sources(ctx: typer.Context) -> None:
         typer.echo(f"  licence: {src.license}")
         typer.echo(f"  {src.license_note}")
         typer.secho(f"  {src.landing}", fg="bright_black")
+
+
+@app.command()
+def update(
+    ctx: typer.Context,
+    no_sync: Annotated[bool, typer.Option("--no-sync", help="Skip downloading.")] = False,
+    no_analyze: Annotated[
+        bool, typer.Option("--no-analyze", help="Skip Stockfish (reports still refresh).")
+    ] = False,
+    workers: Annotated[
+        int | None, typer.Option("--workers", min=1, help="Engine processes (default: config).")
+    ] = None,
+    notify_: Annotated[
+        bool, typer.Option("--notify", help="Desktop notification when done (notify-send).")
+    ] = False,
+) -> None:
+    """Everything in one go: sync, ingest, analyse new games, refresh weekly/monthly reports."""
+    from chesscoach.pipeline.update import UpdateBusy, describe, notify, run_update
+
+    cfg: Config = ctx.obj
+    try:
+        report = run_update(cfg, sync=not no_sync, analyze=not no_analyze, workers=workers)
+    except UpdateBusy as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=3) from exc
+    lines = describe(report)
+    for line in lines:
+        typer.echo(line)
+    for path in report.reports:
+        typer.echo(f"  report: {path}")
+    if notify_:
+        title = "ChessCoach updated" if report.ok else "ChessCoach update had problems"
+        body = report.latest.headline if report.latest else "; ".join(lines[-2:])
+        if report.new_games:
+            body = f"{report.new_games} games synced. {body}"
+        notify(title, body)
+    if not report.ok:
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def report(
+    ctx: typer.Context,
+    period: Annotated[
+        str, typer.Argument(help="'week', 'month', 'last-week', 'last-month' or YYYY-MM.")
+    ] = "week",
+    day: Annotated[
+        str | None, typer.Option("--date", help="A day inside the period (YYYY-MM-DD).")
+    ] = None,
+    stdout: Annotated[bool, typer.Option("--print", help="Print instead of saving.")] = False,
+) -> None:
+    """Write a period report (results, changes vs the 90 days before, puzzles) to reports/."""
+    from datetime import timedelta
+
+    from chesscoach.reports.build import build_report, write_report
+    from chesscoach.stats.trends import month_of, week_of
+
+    cfg: Config = ctx.obj
+    try:
+        ref = date.fromisoformat(day) if day else date.today()
+        if period == "week":
+            chosen = week_of(ref)
+        elif period == "last-week":
+            chosen = week_of(week_of(ref).start - timedelta(days=1))
+        elif period == "month":
+            chosen = month_of(ref)
+        elif period == "last-month":
+            chosen = month_of(month_of(ref).start - timedelta(days=1))
+        else:
+            chosen = month_of(parse_month(period, "period"))
+    except (ValueError, ConfigError) as exc:
+        typer.echo(f"Bad period or date: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if not cfg.paths.db_path.exists():
+        typer.echo("No database yet; run `chesscoach update` first.", err=True)
+        raise typer.Exit(code=1)
+    built = build_report(cfg, chosen)
+    if stdout:
+        typer.echo(built.markdown)
+    else:
+        typer.echo(f"{built.headline}\n  report: {write_report(cfg, built)}")
+
+
+schedule_app = typer.Typer(help="Daily automatic updates (systemd user timer).")
+app.add_typer(schedule_app, name="schedule", no_args_is_help=True)
+
+
+@schedule_app.command("show")
+def schedule_show(
+    ctx: typer.Context, at: Annotated[str, typer.Option("--at", help="HH:MM")] = "07:00"
+) -> None:
+    """Print the systemd units that `install` would write (changes nothing)."""
+    from chesscoach.pipeline.schedule import UNIT, render, unit_dir
+
+    try:
+        units = render(ctx.obj, at)
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(f"# {unit_dir() / (UNIT + '.service')}\n{units.service}")
+    typer.echo(f"# {unit_dir() / (UNIT + '.timer')}\n{units.timer}")
+
+
+@schedule_app.command("install")
+def schedule_install(
+    ctx: typer.Context, at: Annotated[str, typer.Option("--at", help="HH:MM")] = "07:00"
+) -> None:
+    """Install and start the daily timer (user units; no root)."""
+    from chesscoach.pipeline.schedule import install
+
+    try:
+        paths = install(ctx.obj, at)
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+        typer.echo(f"Could not install the timer: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    for path in paths:
+        typer.echo(f"wrote {path}")
+    typer.echo(f"Daily update scheduled at {at} (missed runs happen at the next login).")
+
+
+@schedule_app.command("remove")
+def schedule_remove() -> None:
+    """Stop and delete the daily timer."""
+    from chesscoach.pipeline.schedule import remove
+
+    removed = remove()
+    typer.echo("\n".join(f"removed {p}" for p in removed) or "No timer installed.")
+
+
+@schedule_app.command("status")
+def schedule_status() -> None:
+    """When the timer last ran and runs next."""
+    from chesscoach.pipeline.schedule import status
+
+    typer.echo(status())
 
 
 def _display(value: Any) -> str:

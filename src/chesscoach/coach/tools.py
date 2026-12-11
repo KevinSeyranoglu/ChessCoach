@@ -17,7 +17,7 @@ import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import chess
@@ -260,6 +260,22 @@ TOOL_SPECS: list[dict[str, Any]] = [
             "contain it, or none. Call it before quoting a source."
         ),
         "input_schema": _schema({"quote": {"type": "string"}}, ["quote"]),
+    },
+    {
+        "name": "get_report",
+        "description": (
+            "The period report: results and rating change, engine measures and mistake "
+            "patterns tested against the 90 days before (emerging weaknesses / improvements), "
+            "openings, progress on saved recommendations, and puzzles from that period."
+        ),
+        "input_schema": _schema(
+            {
+                "period": {
+                    "type": "string",
+                    "description": "week (default), last-week, month, last-month or YYYY-MM.",
+                }
+            }
+        ),
     },
     {
         "name": "get_coaching_history",
@@ -587,6 +603,28 @@ def _sql(box: ToolBox, a: dict[str, Any]) -> dict[str, Any]:
     return {"rows": _records(df.head(SQL_MAX_ROWS), SQL_MAX_ROWS), "truncated": truncated}
 
 
+def _report(box: ToolBox, a: dict[str, Any]) -> dict[str, Any]:
+    from chesscoach.reports.build import build_report
+    from chesscoach.stats.trends import month_of, week_of
+
+    period = _text(a.get("period") or "week", "period")
+    today = date.today()
+    if period == "week":
+        chosen = week_of(today)
+    elif period == "last-week":
+        chosen = week_of(week_of(today).start - timedelta(days=1))
+    elif period == "month":
+        chosen = month_of(today)
+    elif period == "last-month":
+        chosen = month_of(month_of(today).start - timedelta(days=1))
+    elif re.fullmatch(r"\d{4}-\d{2}", period):
+        chosen = month_of(date.fromisoformat(f"{period}-01"))
+    else:
+        raise ToolInputError("period must be week, last-week, month, last-month or YYYY-MM")
+    report = build_report(box.cfg, chosen)
+    return {"period": chosen.label, "markdown": report.markdown}
+
+
 def _history(box: ToolBox, a: dict[str, Any]) -> dict[str, Any]:
     sessions = box.memory.recent_sessions(_int(a, "limit", 5, 1, 30))
     for s in sessions:
@@ -628,6 +666,7 @@ _HANDLERS: dict[str, Callable[[ToolBox, dict[str, Any]], dict[str, Any]]] = {
     "search_knowledge": _search_kb,
     "get_opening_reference": _openings_ref,
     "verify_quote": _verify,
+    "get_report": _report,
     "get_coaching_history": _history,
     "save_recommendation": _save_rec,
     "update_recommendation": _update_rec,

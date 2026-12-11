@@ -1,4 +1,5 @@
-"""Opponents page: results by opponent strength, and the people you play most."""
+"""Opponents page: results by opponent strength, opponents later banned for fair play,
+and the people you play most."""
 
 from __future__ import annotations
 
@@ -8,6 +9,7 @@ import streamlit as st
 
 from chesscoach.dashboard import theme
 from chesscoach.dashboard.common import describe, query
+from chesscoach.stats import profile as prof
 from chesscoach.stats.filters import GameFilter
 
 BAND = 100
@@ -16,12 +18,17 @@ BAND = 100
 def render(f: GameFilter) -> None:
     st.title("Opponents")
     st.caption(describe(f))
+    _bands(f)
+    _fair_play(f)
+    _frequent(f)
+
+
+def _bands(f: GameFilter) -> None:
+    st.subheader("Results by opponent rating")
     bands: pd.DataFrame = query("profile.opponent_bands", f, BAND)
     if not len(bands):
-        st.info("No rated opponents in this selection.")
+        st.info("No rating band with 10+ games in this selection.")
         return
-
-    st.subheader("Results by opponent rating")
     st.caption(
         f"Opponents grouped in {BAND}-point bands of their pre-game rating (bands with "
         "10+ games). Dots: your score with 95% interval; dotted line: what Elo predicts "
@@ -50,6 +57,8 @@ def render(f: GameFilter) -> None:
         },
     )
 
+
+def _frequent(f: GameFilter) -> None:
     st.subheader("Opponents you have played most")
     min_games = st.select_slider("Minimum games", options=[2, 3, 5, 10], value=3)
     frequent: pd.DataFrame = query("profile.frequent_opponents", f, min_games)
@@ -76,6 +85,79 @@ def render(f: GameFilter) -> None:
             "Games list": st.column_config.LinkColumn(
                 "Games", display_text="Show games", help="Open in the Game explorer (new tab)"
             ),
+        },
+    )
+
+
+def _fair_play(f: GameFilter) -> None:
+    st.subheader("Opponents later banned for fair play")
+    summary: pd.DataFrame = query("profile.fair_play_summary", f)
+    if not len(summary):
+        st.info(
+            "Not checked yet. Run `chesscoach opponent-status` once (about an hour for "
+            "10,000 opponents); `chesscoach update` then keeps it current."
+        )
+        return
+    rows = {bool(r["banned"]): r for _, r in summary.iterrows()}
+    banned, rest = rows.get(True), rows.get(False)
+    checked = int(summary["players"].sum())
+    if banned is None:
+        st.success(f"None of the {checked:,} opponents in this selection has been banned.")
+        return
+
+    cols = st.columns(4)
+    cols[0].metric(
+        "Banned players",
+        f"{int(banned['players']):,}",
+        help=f"Of {checked:,} opponents checked: accounts Chess.com closed for "
+        "fair-play violations, at any time after your games.",
+    )
+    cols[1].metric("Games vs them", f"{int(banned['games']):,}")
+    cols[2].metric(
+        "Your score",
+        f"{banned['score']:.1%}",
+        f"{banned['score'] - banned['expected']:+.1%} vs exp.",
+        help="Against what the rating gaps predict (exp.).",
+    )
+    cols[3].metric(
+        "Rating",
+        f"{int(banned['rating_change']):+,}",
+        help="Sum of your rating changes in those (rated) games. Chess.com may have "
+        "refunded some of it after the ban.",
+    )
+    if rest is not None and pd.notna(banned["above_normal"]):
+        st.caption(
+            f"Their accuracy averaged {banned['above_normal']:+.1f} points against what "
+            "your other opponents of the same rating and time control play. "
+            f"{banned['share_suspicious']:.0%} of their games were "
+            f"{prof.FAIR_PLAY_JUMP:.0f}+ points above that, against "
+            f"{rest['share_suspicious']:.0%} for everyone else. A ban can come from games "
+            "against other people, so not every game below was played with help."
+        )
+
+    games: pd.DataFrame = query("profile.fair_play_games", f)
+    st.dataframe(
+        pd.DataFrame(
+            {
+                "Date": games["end_time"].dt.date,
+                "Time control": games["time_class"],
+                "Opponent": games["opponent"],
+                "Their rating": games["opp_pre_elo"],
+                "Result": games["my_outcome"],
+                "Their accuracy": games["opp_accuracy"].round(1),
+                "Above normal": games["above_normal"].round(1),
+                "Your accuracy": games["my_accuracy"].round(1),
+                "Rating": games["rating_change"],
+                "Game": games["url"],
+            }
+        ),
+        hide_index=True,
+        column_config={
+            "Above normal": st.column_config.NumberColumn(
+                help="Their accuracy minus what opponents of that rating normally play"
+            ),
+            "Rating": st.column_config.NumberColumn(format="%+d"),
+            "Game": st.column_config.LinkColumn(display_text="Open on Chess.com"),
         },
     )
 

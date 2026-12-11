@@ -170,13 +170,16 @@ def test_a_failing_step_does_not_stop_the_rest(analysed: Config) -> None:
         def list_archives(self, *a: Any, **k: Any) -> Any:
             raise OSError("offline")
 
+        player_status = list_archives
+
     out = run_update(
         analysed,
         analyze=False,
         client=Offline(),  # type: ignore[arg-type]
         today=date(2025, 1, 15),
     )
-    assert [s.ok for s in out.steps] == [False, True, True, True]
+    assert [s.name for s in out.steps] == ["sync", "ingest", "fairplay", "derive", "reports"]
+    assert [s.ok for s in out.steps] == [False, True, False, True, True]
     assert "offline" in out.steps[0].detail and not out.ok
 
 

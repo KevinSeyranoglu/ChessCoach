@@ -16,6 +16,7 @@ from typing import Any
 import duckdb
 import pandas as pd
 
+from chesscoach.collect.fair_play import BANNED
 from chesscoach.engine.scores import CATEGORIES as CLASSES
 from chesscoach.stats.filters import GameFilter
 from chesscoach.stats.metrics import add_intervals
@@ -462,6 +463,86 @@ def frequent_opponents(
         {**params, "min_games": min_games},
     )
     return _with_intervals(df)
+
+
+FAIR_PLAY_JUMP = 15.0  # accuracy points above the rating norm counted as "suspicious"
+
+
+def _fair_play_games(con: duckdb.DuckDBPyConnection, f: GameFilter) -> str | None:
+    """SQL for every game against an opponent whose account status is known, with their
+    accuracy relative to what opponents of the same rating (100-point band) and time
+    class normally play here; None before ``chesscoach opponent-status`` has run."""
+    tables = {r[0] for r in con.execute("SELECT table_name FROM duckdb_tables()").fetchall()}
+    if "opponent_status" not in tables:
+        return None
+    where, _ = f.sql("g")
+    return f"""
+        WITH checked AS (
+            SELECT g.game_id, g.end_time, g.time_class, g.opponent, g.opp_pre_elo,
+                   g.my_outcome, g.my_score, g.expected_score, g.url,
+                   CASE WHEN g.rated THEN g.rating_change END AS rating_change,
+                   a.opp_accuracy, a.my_accuracy,
+                   s.status = '{BANNED}' AS banned,
+                   g.opp_pre_elo // 100 AS band
+            FROM game_facts g
+            JOIN opponent_status s ON s.username = lower(g.opponent)
+            LEFT JOIN game_accuracy a USING (game_id)
+            WHERE {where}
+        ),
+        norm AS (
+            SELECT time_class, band, avg(opp_accuracy) AS normal_accuracy
+            FROM checked WHERE NOT banned GROUP BY ALL
+        )
+        SELECT c.*, c.opp_accuracy - n.normal_accuracy AS above_normal
+        FROM checked c LEFT JOIN norm n USING (time_class, band)
+    """
+
+
+def fair_play_summary(con: duckdb.DuckDBPyConnection, f: GameFilter) -> pd.DataFrame:
+    """Results against opponents later closed for fair play vs everyone else (one row
+    each, ``banned`` True/False). Empty when no statuses have been fetched."""
+    sql = _fair_play_games(con, f)
+    if sql is None:
+        return pd.DataFrame()
+    _, params = f.sql("g")
+    return _df(
+        con,
+        f"""
+        WITH games AS ({sql})
+        SELECT banned,
+               count(DISTINCT lower(opponent))              AS players,
+               count(*)                                     AS games,
+               count(*) FILTER (WHERE my_outcome = 'win')   AS wins,
+               count(*) FILTER (WHERE my_outcome = 'draw')  AS draws,
+               count(*) FILTER (WHERE my_outcome = 'loss')  AS losses,
+               avg(my_score)                                AS score,
+               avg(expected_score)                          AS expected,
+               sum(my_score - expected_score)               AS score_vs_expected,
+               coalesce(sum(rating_change), 0)              AS rating_change,
+               avg(above_normal)                            AS above_normal,
+               avg((above_normal > $jump)::INTEGER)         AS share_suspicious
+        FROM games GROUP BY banned ORDER BY banned DESC
+        """,
+        {**params, "jump": FAIR_PLAY_JUMP},
+    )
+
+
+def fair_play_games(con: duckdb.DuckDBPyConnection, f: GameFilter) -> pd.DataFrame:
+    """Every game against an opponent later closed for fair play, newest first."""
+    sql = _fair_play_games(con, f)
+    if sql is None:
+        return pd.DataFrame()
+    _, params = f.sql("g")
+    return _df(
+        con,
+        f"""
+        WITH games AS ({sql})
+        SELECT end_time, time_class, opponent, opp_pre_elo, my_outcome, rating_change,
+               opp_accuracy, my_accuracy, above_normal, url
+        FROM games WHERE banned ORDER BY end_time DESC
+        """,
+        params,
+    )
 
 
 def recent_vs_previous(con: duckdb.DuckDBPyConnection, f: GameFilter, n: int) -> pd.DataFrame:

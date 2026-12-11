@@ -13,13 +13,14 @@ import subprocess
 import sys
 import time
 import webbrowser
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
 
 from chesscoach import __version__
+from chesscoach.collect import fair_play
 from chesscoach.collect.client import ChessComClient, ChessComError
 from chesscoach.collect.sync import MonthStatus, sync_games
 from chesscoach.config import CONFIG_ENV, Config, ConfigError, load_config, parse_month
@@ -292,6 +293,55 @@ def analyze(
         typer.echo(f"  games analysed     {d.games:>9,}")
         typer.echo(f"  critical moments   {d.critical_moments:>9,}")
         typer.echo(f"  tagged errors      {d.tagged_moves:>9,}")
+
+
+@app.command("opponent-status")
+def opponent_status(
+    ctx: typer.Context,
+    all_: Annotated[
+        bool,
+        typer.Option("--all", help="Re-check every open account, not just recent opponents."),
+    ] = False,
+    days: Annotated[
+        int, typer.Option("--days", min=1, help="Re-check opponents from the last N days.")
+    ] = fair_play.RECENT_DAYS,
+    recheck_days: Annotated[
+        int, typer.Option("--recheck-days", min=0, help="Skip accounts checked in the last N days.")
+    ] = fair_play.RECHECK_AFTER.days,
+    limit: Annotated[
+        int | None, typer.Option("--limit", min=1, help="Check at most N accounts.")
+    ] = None,
+) -> None:
+    """Check which opponents Chess.com closed for fair-play violations (resumable)."""
+    cfg: Config = ctx.obj
+    since = None if all_ else date.today() - timedelta(days=days)
+    last = [0.0]
+
+    def progress(i: int, n: int) -> None:
+        if time.monotonic() - last[0] >= 5 or i == n:
+            last[0] = time.monotonic()
+            typer.echo(f"  {i:,}/{n:,}", err=True)
+
+    try:
+        report = fair_play.refresh_statuses(
+            cfg,
+            ChessComClient(cfg.chesscom),
+            since=since,
+            recheck_after=timedelta(days=recheck_days),
+            limit=limit,
+            progress=progress,
+        )
+    except KeyboardInterrupt:
+        typer.echo("Interrupted; statuses so far are saved. Run again to continue.", err=True)
+        raise typer.Exit(code=130) from None
+
+    typer.echo(f"Checked {report.checked:,} account(s); {report.failed} failed.")
+    if report.remaining:
+        typer.echo(f"  {report.remaining:,} more to check; run again to continue.")
+    for name in report.newly_banned:
+        typer.echo(f"  newly closed for fair play: {name}")
+    if report.failed:
+        raise typer.Exit(code=1)
 
 
 @app.command("lichess-styles")

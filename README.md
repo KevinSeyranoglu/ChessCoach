@@ -135,6 +135,7 @@ official binary and set `[engine].path`.
 .venv/bin/chesscoach kb verify "exact words to check"
 .venv/bin/chesscoach kb sources            # every source with its licence and status
 .venv/bin/chesscoach lichess-styles        # Lichess players' style per rating band (once, ~45 min)
+.venv/bin/chesscoach opponent-status       # which opponents were banned for fair play (once, ~45 min)
 .venv/bin/chesscoach update                # sync + ingest + analyse new games + reports
 .venv/bin/chesscoach report week           # or last-week, month, last-month, 2026-11 (--print)
 .venv/bin/chesscoach coach report week     # the coach goes through a report (API)
@@ -325,7 +326,7 @@ Pages (`dashboard/views/`):
 | **Mistakes** | Blunders / mistakes / inaccuracies per game vs. opponents; mistake patterns ranked by win% lost per game, with rate vs. opponents and decided losses; errors by phase; converting / saving positions; recent examples of each pattern, linked to the explorer. |
 | **Engine analysis** | Game accuracy and ACPL vs. opponents, move-quality distribution, accuracy distribution, accuracy by time control and result; any recent game's evaluation graph with its errors. |
 | **Time management** | How often each side falls under 10% of the clock and what it costs; median clock left by move number; error rate by clock left and by thinking time. |
-| **Opponents** | Results by opponent rating band against the Elo curve, accuracies per band; most-played opponents linked to their games. |
+| **Opponents** | Results by opponent rating band against the Elo curve, accuracies per band; opponents Chess.com later closed for fair play (your score and rating against them, their accuracy against the norm for their rating); most-played opponents linked to their games. |
 | **Progress** | Last N games vs. the N before (score, accuracy, blunders, time trouble); rolling-100-game accuracy (with opponents as baseline), blunders and time trouble; monthly table. |
 | **Game explorer** | Search by opponent or opening, filter by result; replay a game on a board (last move highlighted, optional engine best-move arrow), evaluation graph with errors marked, per-move class, pattern tags, engine line and clock. Links: `explorer?game=<id>` and `explorer?q=<text>`. |
 | **Play** | Training games against an opponent that plays like your real opponents, like Lichess players of a chosen rating, or as strength-limited Stockfish; blunder check, hints, take-back, Chess.com-style move navigation, and a coach that explains every bad move (see below). |
@@ -492,7 +493,8 @@ Tools added to the coach: `search_knowledge`, `get_opening_reference`, `verify_q
 ## Automatic updates and reports
 
 `chesscoach update` runs the whole loop (`pipeline/update.py`): **sync** new Chess.com
-archives → **ingest** changed months → **analyse** positions not yet evaluated (normally
+archives → **ingest** changed months → **fairplay** (check new opponents' accounts, and
+re-check last month's open ones weekly, since bans come later) → **analyse** positions not yet evaluated (normally
 just the new games; this also refreshes move analysis, accuracy and tags) → **reports**.
 On the real data a day's games take about 30 s. Steps are isolated: if Chess.com is
 unreachable the rest still runs, and a failure is reported (exit code 1) rather than

@@ -113,6 +113,23 @@ class ChessComClient:
             last_modified=resp.headers.get("Last-Modified"),
         )
 
+    def player_status(self, username: str) -> str | None:
+        """Account status ("basic", "premium", "closed:fair_play_violations", ...);
+        None when the account no longer exists."""
+        url = f"{API_BASE}/player/{username.lower()}"
+        resp = self._request(url)
+        if resp.status_code in (404, 410):
+            return None
+        if resp.status_code != 200:
+            raise ChessComError(f"GET {url} -> HTTP {resp.status_code}")
+        try:
+            status = resp.json()["status"]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ChessComError(f"Malformed profile from {url}") from exc
+        if not isinstance(status, str):
+            raise ChessComError(f"Malformed profile from {url}")
+        return status
+
     def _request(self, url: str, headers: dict[str, str] | None = None) -> requests.Response:
         attempts = self._cfg.max_retries + 1
         for attempt in range(1, attempts + 1):

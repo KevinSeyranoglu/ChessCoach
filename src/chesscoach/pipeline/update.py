@@ -4,6 +4,7 @@
 
 1. sync     — download new or changed monthly archives from Chess.com;
 2. ingest   — load changed months into DuckDB (incremental);
+   fairplay — check new opponents (and recent ones due a re-check) for fair-play bans;
 3. analyse  — Stockfish on positions not yet in the cache (only new games, normally);
               this also re-derives move analysis, game accuracy and mistake tags;
 4. reports  — rewrite this week's and this month's reports, and finalise last week's and
@@ -28,6 +29,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from chesscoach.collect import fair_play
 from chesscoach.collect.client import ChessComClient
 from chesscoach.collect.sync import MonthStatus, sync_games
 from chesscoach.config import Config
@@ -95,6 +97,8 @@ def run_update(
         if sync:
             _step(out, "sync", lambda: _sync(cfg, client, out))
         _step(out, "ingest", lambda: _ingest(cfg))
+        if sync:
+            _step(out, "fairplay", lambda: _fair_play(cfg, client, today))
         if analyze:
             _step(out, "analyse", lambda: _analyse(cfg, workers))
         else:
@@ -133,6 +137,20 @@ def _sync(cfg: Config, client: ChessComClient | None, out: UpdateReport) -> str:
 def _ingest(cfg: Config) -> str:
     report = ingest(cfg)
     return f"{len(report.months_loaded)} month(s) loaded, {report.games} games"
+
+
+def _fair_play(cfg: Config, client: ChessComClient | None, today: date) -> str:
+    report = fair_play.refresh_statuses(
+        cfg,
+        client or ChessComClient(cfg.chesscom),
+        since=today - timedelta(days=fair_play.RECENT_DAYS),
+    )
+    detail = f"{report.checked} opponent account(s) checked"
+    if report.newly_banned:
+        detail += f", {len(report.newly_banned)} newly closed for fair play"
+    if report.failed:
+        raise RuntimeError(f"{detail}; {report.failed} failed")
+    return detail
 
 
 def _analyse(cfg: Config, workers: int | None) -> str:

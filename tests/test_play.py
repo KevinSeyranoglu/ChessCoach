@@ -362,3 +362,22 @@ def test_board_move_callback(monkeypatch: pytest.MonkeyPatch) -> None:
     assert game.played == ["e2e4"] and game.version == 4
     page._on_board_move()  # the same value again: stale, ignored, but the board refreshes
     assert game.played == ["e2e4"] and game.version == 5
+
+
+def test_play_page_position_picker(analysed: Config, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert analysed.source is not None
+    monkeypatch.setenv(CONFIG_ENV, str(analysed.source))
+    get_config.clear()
+    at = AppTest.from_string(
+        "from chesscoach.dashboard.views import play\n"
+        "from chesscoach.stats.filters import GameFilter\n"
+        "play.render(GameFilter())\n",
+        default_timeout=30,
+    )
+    at.session_state["play_mode"] = "A position I got wrong"
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    labels = [s.label for s in at.selectbox]
+    assert "Mistake type" in labels and "Phase" in labels
+    # The three test games yield either some positions or a clear "none match" note.
+    assert "Position" in labels or any("No positions match" in i.value for i in at.info)

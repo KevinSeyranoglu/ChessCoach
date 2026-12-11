@@ -43,13 +43,13 @@ PIECES = {s: chess.svg.piece(chess.Piece.from_symbol(s)) for s in "PNBRQKpnbrqk"
 ICONS = {
     "best": "✓", "excellent": "✓", "good": "·", "inaccuracy": "?!", "mistake": "?", "blunder": "??",
 }  # fmt: skip
+MAX_POSITIONS = 1000
 OPPONENTS = {"My opponents": "mine", "Lichess players": "lichess", "Stockfish": "stockfish"}
 HINT_ARROW = "#1baf7a"
 THREAT_ARROW = "#e34948"
 
 
 def render(f: GameFilter) -> None:
-    del f
     st.title("Play")
     st.caption(
         "Training games against Stockfish set to play like your real opponents or like "
@@ -61,7 +61,7 @@ def render(f: GameFilter) -> None:
         return
     game: GameSession | None = st.session_state.get("play")
     if game is None:
-        _setup()
+        _setup(f)
     else:
         _game(game)
 
@@ -69,7 +69,7 @@ def render(f: GameFilter) -> None:
 # --- setup ----------------------------------------------------------------------------------
 
 
-def _setup() -> None:
+def _setup(f: GameFilter) -> None:
     cfg = get_config()
     mode = st.segmented_control(
         "Start from", ["New game", "A position I got wrong"], default="New game", key="play_mode"
@@ -94,21 +94,9 @@ def _setup() -> None:
     position: dict[str, Any] | None = None
     with right:
         if mode == "A position I got wrong":
-            with connect(cfg.paths.db_path, read_only=True) as con:
-                df = explore.training_positions(con, GameFilter(), None, None, 200)
-            records = df.drop_duplicates("game_id").head(40).to_dict("records")
-            if not records:
-                st.info("No suitable positions yet.")
+            chosen = _position_picker(cfg, f)
+            if chosen is None:
                 return
-            idx = st.selectbox(
-                "Position",
-                range(len(records)),
-                format_func=lambda i: (
-                    f"{records[i]['end_time']:%d %b} · {records[i]['time_class']} · move "
-                    f"{records[i]['move_number']} · {records[i]['primary_tag'].replace('_', ' ')}"
-                ),
-            )
-            chosen = {str(k): v for k, v in records[idx].items()}
             position = chosen
             st.image(
                 chess.svg.board(
@@ -169,6 +157,55 @@ def _setup() -> None:
         for key in ("play_hint", "play_saved", "play_why"):
             st.session_state.pop(key, None)
         st.rerun()
+
+
+def _position_picker(cfg: Config, f: GameFilter) -> dict[str, Any] | None:
+    """A position from the player's own mistakes, narrowed by the sidebar and two filters."""
+    a, b = st.columns(2)
+    tag = a.selectbox(
+        "Mistake type",
+        [None, *TAGS],
+        format_func=lambda t: "Any" if t is None else t.replace("_", " ").capitalize(),
+        help="The kind of error, as on the Mistakes page.",
+    )
+    phase = b.selectbox(
+        "Phase",
+        [None, "opening", "middlegame", "endgame"],
+        format_func=lambda p: "Any" if p is None else p.capitalize(),
+    )
+    with connect(cfg.paths.db_path, read_only=True) as con:
+        df = explore.training_positions(con, f, tag, phase, MAX_POSITIONS)
+    if st.toggle("One position per game", value=False):
+        df = df.drop_duplicates("game_id")
+    records = [{str(k): v for k, v in r.items()} for r in df.to_dict("records")]
+    if not records:
+        st.info("No positions match. Widen the filters here or in the sidebar.")
+        return None
+    st.caption(
+        f"{len(records):,} position{'s' if len(records) != 1 else ''} match"
+        + (" (the most recent shown)" if len(records) == MAX_POSITIONS else "")
+        + ", newest first. The sidebar filters (period, time control, colour, rating, "
+        "opening) apply too."
+    )
+    key = "play_position_idx"
+    if st.session_state.get(key, 0) >= len(records):
+        st.session_state[key] = 0
+    st.button(
+        "🎲 Surprise me",
+        on_click=lambda: st.session_state.update({key: random.randrange(len(records))}),
+        help="A random position from the ones that match.",
+    )
+    idx = st.selectbox(
+        "Position",
+        range(len(records)),
+        key=key,
+        format_func=lambda i: (
+            f"{records[i]['end_time']:%d %b %Y} · {records[i]['time_class']} · move "
+            f"{records[i]['move_number']} · {records[i]['primary_tag'].replace('_', ' ')} · "
+            f"lost {records[i]['win_loss']:.0f}%"
+        ),
+    )
+    return records[idx]
 
 
 def _opponent_picker(cfg: Config) -> tuple[str, int] | None:

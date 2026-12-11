@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import dataclasses
 import random
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -13,13 +15,23 @@ import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
+from chesscoach.coach.agent import Coach, CoachError, make_client
+from chesscoach.config import Config
 from chesscoach.dashboard.common import get_config, require_analysis
 from chesscoach.dashboard.theme import PALETTES
 from chesscoach.db import connect
 from chesscoach.engine.runner import EngineError
 from chesscoach.patterns.tags import TAGS
-from chesscoach.play.core import CLASSES, Style, load_style, opponent_book
-from chesscoach.play.session import GameSession, PlaySettings
+from chesscoach.play.core import CLASSES, Style, load_style, opponent_book, own_ratings
+from chesscoach.play.explain import Coaching, Explainer
+from chesscoach.play.lichess import (
+    available_bands,
+    band_book,
+    band_style,
+    load_styles,
+    styles_path,
+)
+from chesscoach.play.session import STOCKFISH_ELO, GameSession, PlaySettings
 from chesscoach.stats import explore
 from chesscoach.stats.filters import GameFilter
 
@@ -31,6 +43,7 @@ PIECES = {s: chess.svg.piece(chess.Piece.from_symbol(s)) for s in "PNBRQKpnbrqk"
 ICONS = {
     "best": "✓", "excellent": "✓", "good": "·", "inaccuracy": "?!", "mistake": "?", "blunder": "??",
 }  # fmt: skip
+OPPONENTS = {"My opponents": "mine", "Lichess players": "lichess", "Stockfish": "stockfish"}
 HINT_ARROW = "#1baf7a"
 THREAT_ARROW = "#e34948"
 
@@ -39,9 +52,10 @@ def render(f: GameFilter) -> None:
     del f
     st.title("Play")
     st.caption(
-        "Training games against Stockfish set to play like your real opponents at the "
-        "rating you choose, with a blunder check, hints and a review. Offline only: never "
-        "use an engine during games on Chess.com."
+        "Training games against Stockfish set to play like your real opponents or like "
+        "Lichess players at the rating you choose, or at its own strength limit; with a "
+        "blunder check, hints and a review. Offline only: never use an engine during games "
+        "on Chess.com."
     )
     if not require_analysis():
         return
@@ -62,13 +76,10 @@ def _setup() -> None:
     )
     left, right = st.columns(2, gap="large")
     with left:
-        rating = st.select_slider(
-            "Opponent plays like a player rated",
-            options=list(range(500, 1301, 50)),
-            value=1000,
-            help="Move quality is copied from your real opponents around this rating, "
-            "phase by phase (how often they find the best move, slip or blunder).",
-        )
+        picked_opponent = _opponent_picker(cfg)
+        if picked_opponent is None:
+            return
+        opponent, rating = picked_opponent
         blunder_check = st.toggle(
             "Blunder check",
             value=True,
@@ -118,8 +129,6 @@ def _setup() -> None:
             )
             colour = colour.lower()
     if st.button("Start", type="primary"):
-        with connect(cfg.paths.db_path, read_only=True) as con:
-            style = load_style(con, rating)
         settings = PlaySettings(
             rating=rating,
             my_color=chess.WHITE if colour == "white" else chess.BLACK,
@@ -127,16 +136,31 @@ def _setup() -> None:
             think_limit_s=limit,
             start_fen=f"{position['epd']} 0 {position['move_number']}" if position else None,
             source_game=position["url"] if position else None,
+            opponent=opponent,
         )
-        db_path = cfg.paths.db_path
+        book: Callable[[chess.Board], list[tuple[chess.Move, int]]] | None = None
+        if opponent == "mine":
+            with connect(cfg.paths.db_path, read_only=True) as con:
+                style = load_style(con, rating)
+            db_path = cfg.paths.db_path
 
-        def book(board: chess.Board) -> list[tuple[chess.Move, int]]:
-            with connect(db_path, read_only=True) as con:
-                return opponent_book(con, board)
+            def own_book(board: chess.Board) -> list[tuple[chess.Move, int]]:
+                with connect(db_path, read_only=True) as con:
+                    return opponent_book(con, board)
+
+            book = own_book
+        elif opponent == "lichess":
+            data = load_styles(styles_path(cfg))
+            assert data is not None  # the picker only offers Lichess with data
+            style, book = band_style(data, rating), band_book(data, rating)
+        else:
+            style = Style.fallback()  # unused: Stockfish picks the moves itself
 
         try:
             with st.spinner("Starting the engine…"):
-                st.session_state["play"] = GameSession(cfg, settings, style, book=book)
+                st.session_state["play"] = GameSession(
+                    cfg, settings, style, book=book, explainer=Explainer.for_config(cfg)
+                )
         except (EngineError, OSError) as exc:
             st.error(f"Could not start Stockfish: {exc}")
             return
@@ -145,6 +169,64 @@ def _setup() -> None:
         for key in ("play_hint", "play_saved", "play_why"):
             st.session_state.pop(key, None)
         st.rerun()
+
+
+def _opponent_picker(cfg: Config) -> tuple[str, int] | None:
+    """Who the engine plays like, and at what rating; None if nothing can be offered."""
+    kind = st.segmented_control(
+        "Opponent",
+        list(OPPONENTS),
+        default="My opponents",
+        key="play_opponent",
+        help="**My opponents**: copies how your real Chess.com opponents at that rating "
+        "play. **Lichess players**: the same, measured on Lichess games (Lichess "
+        "ratings). **Stockfish**: the engine's own strength limit; not human-like.",
+    )
+    opponent = OPPONENTS[kind or "My opponents"]
+    if opponent == "mine":
+        with connect(cfg.paths.db_path, read_only=True) as con:
+            ratings = own_ratings(con)
+        if not ratings:
+            st.caption(
+                "Not enough analysed games yet to copy your opponents' style: "
+                "the opponent uses a built-in profile of a ~1000 player."
+            )
+            return opponent, 1000
+        rating = st.select_slider(
+            "Plays like your opponents rated",
+            options=ratings,
+            value=min(ratings, key=lambda r: abs(r - 1000)),
+            help="Move quality is copied from your real opponents within ±75 of this "
+            "rating, phase by phase (how often they find the best move, slip or blunder). "
+            "Only ratings you have played enough opponents at are offered.",
+        )
+    elif opponent == "lichess":
+        bands = available_bands(load_styles(styles_path(cfg)))
+        if not bands:
+            st.info(
+                "No Lichess data yet. Run `chesscoach lichess-styles` once: it samples "
+                "Lichess games and analyses them (about half an hour)."
+            )
+            return None
+        rating = st.select_slider(
+            "Plays like Lichess players rated",
+            options=bands,
+            value=min(bands, key=lambda b: abs(b - 1500)),
+            format_func=lambda b: f"{b}–{b + 99}",
+            help="Measured on rated Lichess blitz and rapid games, the same way as your "
+            "own games. Lichess ratings run higher than Chess.com's at club level.",
+        )
+    else:
+        low, high = STOCKFISH_ELO
+        rating = st.select_slider(
+            "Stockfish strength (Elo)",
+            options=[low, *range(1400, high, 100), high],
+            value=1500,
+            help="Stockfish's own UCI_Elo limit, calibrated against engines rather than "
+            "Chess.com players. It weakens by sometimes choosing worse moves, so its "
+            "mistakes do not look like a person's.",
+        )
+    return opponent, int(rating)
 
 
 # --- the game -------------------------------------------------------------------------------
@@ -203,17 +285,26 @@ def _game(game: GameSession) -> None:
 
 def _status(game: GameSession, style: Style) -> None:
     colour = "White" if game.settings.my_color == chess.WHITE else "Black"
-    st.markdown(f"**You ({colour}) vs an engine playing like ~{game.settings.rating}**")
-    source = (
-        f"{style.moves:,} moves of your opponents rated {style.rating}±{style.window}"
-        if style.moves
-        else "a built-in profile"
-    )
-    st.caption(
-        f"Opponent style from {source}; "
-        f"{game.book_moves} of its moves so far were your real opponents' choices "
-        "in the same position."
-    )
+    st.markdown(f"**You ({colour}) vs {game.settings.opponent_label}**")
+    if game.settings.opponent == "stockfish":
+        st.caption("Stockfish's own strength limit: engine-like mistakes, not human ones.")
+    elif game.settings.opponent == "lichess":
+        st.caption(
+            f"Opponent style from {style.moves:,} moves of Lichess players rated "
+            f"{style.rating}–{style.rating + 99}; {game.book_moves} of its moves so far "
+            "were their choices in the same position."
+        )
+    else:
+        source = (
+            f"{style.moves:,} moves of your opponents rated {style.rating}±{style.window}"
+            if style.moves
+            else "a built-in profile"
+        )
+        st.caption(
+            f"Opponent style from {source}; "
+            f"{game.book_moves} of its moves so far were your real opponents' choices "
+            "in the same position."
+        )
     if game.over:
         score = game.my_score
         verdict = "You won" if score == 1 else "Draw" if score == 0.5 else "You lost"
@@ -243,8 +334,11 @@ def _warning(game: GameSession, nonce: str) -> None:
         with st.spinner("Thinking…"):
             game.try_move(j.move.uci(), confirm=True)
         st.rerun()
-    if st.session_state.get("play_why") == nonce and j.reply_san:
-        st.info(f"After {j.san}, the opponent's best answer is **{j.reply_san}** (red arrow).")
+    if st.session_state.get("play_why") == nonce:
+        # What is wrong, without giving away the better move: the player gets to look again.
+        reason = game.explainer.why_only(game.board, j) if game.explainer else ""
+        arrow = " The red arrow shows the opponent's answer." if j.reply_san else ""
+        st.info(f"{reason}{arrow}")
 
 
 def _controls(game: GameSession) -> None:
@@ -273,14 +367,81 @@ def _feedback(game: GameSession) -> None:
     limit = game.settings.think_limit_s
     if limit and last.spent_s and last.spent_s > limit:
         st.info(f"⏱ {last.san} took {last.spent_s:.0f} s; your limit is {limit:.0f} s.")
-    if last.classification in ("inaccuracy", "mistake", "blunder"):
-        st.markdown(
-            f"Your **{last.san}** was {_article(last.classification)} {last.classification} "
-            f"(-{last.win_loss:.0f}% win chance). Better was **{last.best_san}**: "
-            f"`{last.best_line}`"
-        )
+    if last.coaching is not None and last.coaching.praise:
+        st.success(f"**{last.coaching.headline}** {last.coaching.why}")
+    elif last.coaching is not None:
+        with st.container(border=True):
+            _coaching(last.coaching, key=f"live-{last.ply}")
+            _ask_claude(game, last.ply)
     elif last.classification in ("best", "excellent"):
         st.markdown(f"Your **{last.san}**: {last.classification}.")
+
+
+def _coaching(c: Coaching, key: str, *, books_open: bool = False) -> None:
+    """The coach's notes on one move: no AI, all from the board, the engine and the books."""
+    st.markdown(f"**{c.headline}**")
+    st.markdown(c.why)
+    if c.better:
+        best, _, line = c.better.partition(" Engine line: ")
+        st.markdown(f"{best}" + (f" Engine line: `{line}`" if line else ""))
+    for p in c.principles:
+        st.markdown(f"**Principle:** {p}")
+    if c.habit:
+        st.markdown(f"**Habit to build:** {c.habit}")
+    if c.your_games:
+        st.caption(c.your_games)
+    if c.quotes:
+        with st.expander("From the books", expanded=books_open, key=f"books-{key}"):
+            for q in c.quotes:
+                st.markdown(f"> {q.text}\n\n— *{q.cite}*")
+
+
+def _ask_claude(game: GameSession, ply: int) -> None:
+    """Optional: a longer explanation from the Claude coach, only with an API key."""
+    if not _claude_available():
+        return
+    answers: dict[int, str] = st.session_state.setdefault("play_claude", {})
+    if ply in answers:
+        st.markdown(answers[ply])
+        return
+    if st.button("Ask the coach for more", key=f"claude-{ply}", help="Uses Claude (API key)."):
+        question = _claude_question(game, ply)
+        cfg = get_config()
+        cfg = dataclasses.replace(cfg, coach=dataclasses.replace(cfg.coach, effort="medium"))
+        with st.spinner("The coach is looking at the position…"):
+            try:
+                answers[ply] = Coach(cfg).ask(question, kind="play-move").text
+            except CoachError as exc:
+                answers[ply] = f"*The coach could not answer: {exc}*"
+        st.rerun()
+
+
+@st.cache_resource
+def _claude_available() -> bool:
+    try:
+        make_client(get_config())
+    except CoachError:
+        return False
+    return True
+
+
+def _claude_question(game: GameSession, ply: int) -> str:
+    record = game.records[ply - 1]
+    board = chess.Board(game.start_fen)
+    for r in game.records[: ply - 1]:
+        board.push_uci(r.uci)
+    c = record.coaching
+    return (
+        "I'm playing a training game and just made this move. Explain it like a coach "
+        "sitting next to me: why it is bad, what I should have looked at before moving, "
+        "and one habit to practise. Run analyze_position on the FEN before explaining any "
+        "line that is not given here.\n\n"
+        f"FEN before my move: {board.fen()}\n"
+        f"My move: {record.san} ({record.classification}, -{record.win_loss:.0f}% win chance)\n"
+        f"Engine's best move and line: {record.best_line}\n"
+        f"Pattern tags: {', '.join(record.tags) or 'none'}\n"
+        + (f"Board-based explanation so far: {c.as_text()}\n" if c else "")
+    )
 
 
 def _history(game: GameSession) -> list[dict[str, Any]]:
@@ -331,13 +492,18 @@ def _finished(game: GameSession) -> None:
                     "Move": [e["move"] for e in s["errors"]],
                     "Class": [e["class"] for e in s["errors"]],
                     "Win % lost": [e["win_loss"] for e in s["errors"]],
-                    "Pattern": [", ".join(e["tags"]) for e in s["errors"]],
+                    "Why": [e["why"] for e in s["errors"]],
                     "Better": [e["best"] for e in s["errors"]],
                     "Engine line": [e["line"] for e in s["errors"]],
                 }
             ),
             hide_index=True,
         )
+        st.markdown("**The coach's notes**")
+        for e in s["errors"]:
+            if e["coaching"] is not None:
+                with st.expander(f"{e['move']} ({e['class']})", key=f"review-{e['ply']}"):
+                    _coaching(e["coaching"], key=f"review-{e['ply']}", books_open=True)
     else:
         st.success("No mistakes or blunders. Well played.")
     st.caption(f"Saved to {st.session_state['play_saved']} and to your coaching history.")

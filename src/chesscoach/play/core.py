@@ -124,9 +124,35 @@ class Style:
         return cls(rating, table, 0, 0).calibrated()
 
 
+OWN_WINDOW = 75
+
+
+def own_ratings(con: duckdb.DuckDBPyConnection, step: int = 50) -> list[int]:
+    """Ratings whose style can be measured within ±OWN_WINDOW of the player's opponents.
+
+    Further out ``load_style`` would have to widen its window so far that the style
+    really belongs to weaker players, so the page does not offer those ratings.
+    """
+    rows = con.execute(
+        """
+        SELECT g.opp_pre_elo, count(*)
+        FROM move_facts mf JOIN game_facts g USING (game_id)
+        WHERE NOT mf.is_mine AND g.is_standard AND g.time_class IN ('blitz', 'rapid')
+          AND g.opp_pre_elo IS NOT NULL
+        GROUP BY ALL
+        """
+    ).fetchall()
+    out = []
+    for rating in range(100, 3001, step):
+        near = sum(int(n) for elo, n in rows if abs(int(elo) - rating) <= OWN_WINDOW)
+        if near >= MIN_STYLE_MOVES:
+            out.append(rating)
+    return out
+
+
 def load_style(con: duckdb.DuckDBPyConnection, rating: int) -> Style:
     """Measure the style of the player's opponents rated close to ``rating``."""
-    for window in (75, 150, 250, 400):
+    for window in (OWN_WINDOW, 150, 250, 400):
         rows = con.execute(
             """
             SELECT mf.phase, mf.classification, count(*)
@@ -282,6 +308,8 @@ class Judgement:
     reply: chess.Move | None
     reply_san: str | None
     tags: list[str] = field(default_factory=list)
+    reply_line_san: str = ""  # the opponent's best line after the move
+    best_margin: float | None = None  # win% of the best move minus the second best
 
     @property
     def is_error(self) -> bool:
@@ -339,4 +367,18 @@ def judge(
         reply=reply,
         reply_san=after_board.san(reply) if reply and after_board.is_legal(reply) else None,
         tags=tags,
+        reply_line_san=_line_san(after_board, after.pv if after is not None else ()),
+        best_margin=(best.win - second) if second is not None else None,
     )
+
+
+def _line_san(board: chess.Board, pv: Sequence[chess.Move], plies: int = 8) -> str:
+    """SAN of a line, stopping quietly at the first move that is not legal."""
+    line = board.copy(stack=False)
+    sans = []
+    for move in pv[:plies]:
+        if not line.is_legal(move):
+            break
+        sans.append(line.san(move))
+        line.push(move)
+    return " ".join(sans)

@@ -28,7 +28,7 @@ from chesscoach.coach.memory import FOCUS_AREAS, STATUSES, CoachMemory
 from chesscoach.config import Config
 from chesscoach.db import connect
 from chesscoach.engine.runner import EngineSpec, evaluate, open_engine, resolve_engine
-from chesscoach.knowledge.index import KnowledgeBase, KnowledgeError, kb_path
+from chesscoach.knowledge.index import KnowledgeBase, KnowledgeError, citation, kb_path
 from chesscoach.patterns.tags import TAGS, VALUES
 from chesscoach.stats import explore, profile, queries
 from chesscoach.stats.filters import GameFilter
@@ -553,7 +553,7 @@ def _search_kb(box: ToolBox, a: dict[str, Any]) -> dict[str, Any]:
     )
     for h in hits:
         h.pop("score", None)
-        h["cite_as"] = _citation(h)
+        h["cite_as"] = citation(h)
     return {
         "passages": hits,
         "notes": (
@@ -571,14 +571,8 @@ def _openings_ref(box: ToolBox, a: dict[str, Any]) -> dict[str, Any]:
 def _verify(box: ToolBox, a: dict[str, Any]) -> dict[str, Any]:
     hits = _kb(box).verify_quote(_text(a["quote"], "quote"))
     for h in hits:
-        h["cite_as"] = _citation(h)
+        h["cite_as"] = citation(h)
     return {"verified": bool(hits), "found_in": hits}
-
-
-def _citation(h: dict[str, Any]) -> str:
-    if h["source_id"] == "wikipedia":
-        return f'Wikipedia, "{h["location"]}" ({h["doc_url"]}), CC BY-SA 4.0'
-    return f"{h['author']}, {h['source_title']} ({h['year']}), {h['location']}"
 
 
 _SQL_START = re.compile(r"^\s*(select|with)\b", re.IGNORECASE)

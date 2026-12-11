@@ -45,6 +45,7 @@ official binary and set `[engine].path`.
 .venv/bin/chesscoach kb search "opposition king pawn"
 .venv/bin/chesscoach kb verify "exact words to check"
 .venv/bin/chesscoach kb sources            # every source with its licence and status
+.venv/bin/chesscoach lichess-styles        # Lichess players' style per rating band (once, ~45 min)
 .venv/bin/chesscoach update                # sync + ingest + analyse new games + reports
 .venv/bin/chesscoach report week           # or last-week, month, last-month, 2026-11 (--print)
 .venv/bin/chesscoach coach report week     # the coach goes through a report (API)
@@ -141,6 +142,8 @@ against the config file's directory. Unknown keys are rejected, so typos fail lo
 data/raw/{user}/{YYYY}/{MM}.json   untouched API responses (source of truth)
 data/chess.duckdb                  analytical DB, rebuildable from raw/
 data/engine_cache.duckdb           Stockfish evaluations, kept across rebuilds
+data/lichess/                      Lichess sample, styles.json (chesscoach lichess-styles)
+data/play/                         PGNs of training games
 ```
 
 ## Engine analysis
@@ -236,6 +239,7 @@ Pages (`dashboard/views/`):
 | **Opponents** | Results by opponent rating band against the Elo curve, accuracies per band; most-played opponents linked to their games. |
 | **Progress** | Last N games vs. the N before (score, accuracy, blunders, time trouble); rolling-100-game accuracy (with opponents as baseline), blunders and time trouble; monthly table. |
 | **Game explorer** | Search by opponent or opening, filter by result; replay a game on a board (last move highlighted, optional engine best-move arrow), evaluation graph with errors marked, per-move class, pattern tags, engine line and clock. Links: `explorer?game=<id>` and `explorer?q=<text>`. |
+| **Play** | Training games against an opponent that plays like your real opponents, like Lichess players of a chosen rating, or as strength-limited Stockfish; blunder check, hints, take-back, Chess.com-style move navigation, and a coach that explains every bad move (see below). |
 
 Charts follow the data-viz palette: time controls keep fixed colours, win/draw/loss and
 move quality (best → blunder) use a blue/grey/red diverging scale validated per theme,
@@ -251,6 +255,56 @@ Statistical conventions (`stats/`):
   Chess.com pairs closely (~96% of games are within ±35 points).
 - The dashboard opens short-lived read-only connections, so `ingest` can update the
   database while it is running; cached results refresh when the database file changes.
+
+## Training games (Play page)
+
+`play/` runs games on a click-to-move board (`dashboard/components/chessboard`, no
+external libraries). Three kinds of opponent:
+
+| Opponent | Range | How it picks moves |
+|---|---|---|
+| **My opponents** | Chess.com ratings your data covers (here 250–1150) | Copies the move-quality mix (best … blunder, per phase) of your real opponents within ±75 of the rating, and in known positions plays what they actually played there |
+| **Lichess players** | Lichess 1200–2399, 100-point bands | The same method, measured on Lichess players (`chesscoach lichess-styles`) |
+| **Stockfish** | 1320–3190 | Stockfish's own `UCI_Elo` limit: engine-like mistakes, not human ones |
+
+- **Human-like play.** Each turn the full engine evaluates every legal move, sorts them
+  into quality classes, draws a class and plays a move from it. Class weights are
+  calibrated by iterative proportional fitting so that, given which classes real
+  positions offer, the opponent's mix matches the target style (`play/core.py`).
+- **Honest ratings.** A rating is offered only where at least 5,000 measured moves lie
+  within ±75 of it; before this rule the "1300" setting was quietly built from players
+  averaging ~1085.
+- **Lichess styles** (`play/lichess.py`). Streams the start of one monthly file of the
+  Lichess open database (CC0; 64 MB of a ~30 GB month), samples 200 players per band
+  from rated blitz and rapid games (no bots, abandoned or very short games), analyses
+  them with the same engine settings and arithmetic as your own games (positions shared
+  with your eval cache are not re-analysed), and stores per-band move-quality counts
+  and an opening book in `data/lichess/styles.json`, with the sampled games kept for
+  provenance. Blunders fall from 5.5% of moves at 1200 to 2.6% at 2300. Ratings stay
+  on the Lichess scale, which runs higher than Chess.com's at club level.
+
+### The coach at the board
+
+After every inaccuracy, mistake or blunder the page explains the move, with no AI
+involved (`play/explain.py`):
+
+- **why** — the primary mistake tag turned into a concrete sentence from the played
+  move, the best move and the opponent's best reply ("Ba6 puts your bishop on a6 where
+  bxa6 wins it, and nothing defends it");
+- **better** — the engine's move and line;
+- **principle** — opening and positional rules the move broke, each a plain board test
+  (queen out before the minor pieces, flank pawns in the opening, king uncastled after
+  move 10, pawn moves in front of the castled king, knight on the rim);
+- **habit** — the thinking routine that prevents this kind of error;
+- **your games** — how often the same pattern costs you in your real games and how
+  that compares with your opponents;
+- **from the books** — a passage on the theme (Capablanca, Staunton, Wikipedia). Each
+  theme is tied to a hand-picked sentence, shown only after `verify_quote` finds it
+  word for word, with its citation; a test checks every one against the index.
+
+The blunder check's "Why?" uses the same sentences but never reveals the better move.
+Explanations also go into the game review, the saved PGN and coaching memory. With an
+API key, "Ask the coach for more" sends the move to the Claude coach.
 
 ## AI coach
 
@@ -407,3 +461,5 @@ notification with the week's headline. `schedule show` prints the units first;
 | M7 | Claude coach (API + MCP for Claude Code) | done |
 | M8 | Knowledge base (RAG) | done |
 | M9 | Automated updates + reports | done |
+| M10 | Play page: human-like training opponent | done |
+| M11 | Opponent choice (Lichess styles, Stockfish) + coach at the board | done |

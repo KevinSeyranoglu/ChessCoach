@@ -93,6 +93,13 @@ def kb_path(cfg: Config) -> Path:
     return cfg.paths.data_dir / "knowledge" / "kb.sqlite"
 
 
+def citation(hit: dict[str, Any]) -> str:
+    """How to cite a passage row (from ``search`` or ``verify_quote``)."""
+    if hit["source_id"] == "wikipedia":
+        return f'Wikipedia, "{hit["location"]}" ({hit["doc_url"]}), CC BY-SA 4.0'
+    return f"{hit['author']}, {hit['source_title']} ({hit['year']}), {hit['location']}"
+
+
 # --- building -------------------------------------------------------------------------
 
 

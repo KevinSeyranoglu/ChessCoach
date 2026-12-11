@@ -44,12 +44,17 @@ from chesscoach.play.core import (
     phase_of,
     position_eval,
 )
+from chesscoach.play.explain import Coaching, Explainer
 
 log = logging.getLogger(__name__)
 
 NODES = 250_000  # per analysis; ~0.1-0.3 s with several threads
 CLASSIFY = ClassificationConfig()
 THREADS = 4
+
+
+STOCKFISH_ELO = (1320, 3190)  # Stockfish's UCI_Elo range
+STOCKFISH_MOVE_S = 0.5
 
 
 @dataclass(frozen=True)
@@ -61,6 +66,17 @@ class PlaySettings:
     start_fen: str | None = None
     source_game: str | None = None  # when replaying a position from a real game
     seed: int | None = None
+    # Who picks the engine's moves: 'mine' (the player's real opponents' style),
+    # 'lichess' (Lichess players' style, Lichess ratings) or 'stockfish' (UCI_Elo).
+    opponent: str = "mine"
+
+    @property
+    def opponent_label(self) -> str:
+        if self.opponent == "stockfish":
+            return f"Stockfish limited to {self.rating} Elo"
+        if self.opponent == "lichess":
+            return f"an engine playing like Lichess {self.rating}–{self.rating + 99} players"
+        return f"an engine playing like ~{self.rating}"
 
 
 @dataclass
@@ -78,11 +94,20 @@ class MoveRecord:
     spent_s: float | None = None
     hinted: bool = False
     warned: bool = False  # blunder check fired and the player played it anyway
+    coaching: Coaching | None = None  # the coach's words on this move (player's only)
 
 
 def open_play_engine(cfg: Config) -> chess.engine.SimpleEngine:
     engine = chess.engine.SimpleEngine.popen_uci(resolve_engine(cfg.engine.path))
     engine.configure({"Threads": THREADS, "Hash": cfg.engine.hash_mb})
+    return engine
+
+
+def open_limited_engine(cfg: Config, elo: int) -> chess.engine.SimpleEngine:
+    """Stockfish with its own strength limit: weakened by design, not human-like."""
+    low, high = STOCKFISH_ELO
+    engine = chess.engine.SimpleEngine.popen_uci(resolve_engine(cfg.engine.path))
+    engine.configure({"Threads": 1, "UCI_LimitStrength": True, "UCI_Elo": max(low, min(high, elo))})
     return engine
 
 
@@ -94,10 +119,17 @@ class GameSession:
         style: Style,
         engine: chess.engine.SimpleEngine | None = None,
         book: Callable[[chess.Board], list[tuple[chess.Move, int]]] | None = None,
+        explainer: Explainer | None = None,
     ) -> None:
         self.cfg, self.settings, self.style = cfg, settings, style
         self.book = book
+        self.explainer = explainer  # coaching on each of the player's moves
         self.engine = engine or open_play_engine(cfg)
+        # In Stockfish mode a second, strength-limited engine picks the moves; the full
+        # engine still judges them for the review.
+        self.limited: chess.engine.SimpleEngine | None = None
+        if settings.opponent == "stockfish":
+            self.limited = open_limited_engine(cfg, settings.rating)
         self.board = chess.Board(settings.start_fen) if settings.start_fen else chess.Board()
         self.start_fen = self.board.fen()
         self.rng = random.Random(settings.seed)
@@ -167,6 +199,7 @@ class GameSession:
             return judgement
         warned = self.pending is not None and self.pending.move == move
         self.pending = None
+        coaching = self.explainer.explain(self.board, judgement) if self.explainer else None
         self._push(
             move,
             by="me",
@@ -178,6 +211,7 @@ class GameSession:
             best_line=judgement.best_line_san,
             spent=spent,
             warned=warned,
+            coaching=coaching,
         )
         if not self.over:
             self.engine_move()
@@ -215,7 +249,10 @@ class GameSession:
             self.engine, self.board, nodes=NODES, multipv=self.board.legal_moves.count()
         )
         known = self.book(self.board) if self.book is not None else []
-        if known:
+        if self.limited is not None:
+            known = []
+            move = self._limited_move() or lines[0].move
+        elif known:
             move = self.rng.choices([m for m, _ in known], weights=[n for _, n in known])[0]
         else:
             move, _ = choose_move(lines, phase_of(self.board), self.style, self.rng)
@@ -259,6 +296,8 @@ class GameSession:
                     "tags": r.tags,
                     "best": r.best_san,
                     "line": r.best_line,
+                    "why": r.coaching.why if r.coaching else "",
+                    "coaching": r.coaching,
                 }
                 for r in mine
                 if r.classification in ("mistake", "blunder")
@@ -267,7 +306,7 @@ class GameSession:
 
     def pgn(self) -> str:
         game = chess.pgn.Game()
-        me, bot = "You", f"Stockfish (plays like ~{self.settings.rating})"
+        me, bot = "You", f"ChessCoach ({self.settings.opponent_label})"
         game.headers.update(
             {
                 "Event": "ChessCoach training game",
@@ -283,7 +322,10 @@ class GameSession:
         for record, move in zip(self.records, self.board.move_stack, strict=True):
             child = node.add_variation(move)
             if record.by == "me" and record.classification in ("inaccuracy", "mistake", "blunder"):
-                child.comments = [f"{record.classification}; best {record.best_san}"]
+                note = f"{record.classification}; best {record.best_san}"
+                if record.coaching:
+                    note += f". {record.coaching.as_text()}"
+                child.comments = [note]
             node = child
         out = io.StringIO()
         print(game, file=out, end="\n")
@@ -304,7 +346,7 @@ class GameSession:
             f"{s['warnings_overridden']} blunder warnings ignored",
             *[
                 f"- {e['move']} ({e['class']}, -{e['win_loss']}%, {', '.join(e['tags'])}); "
-                f"better {e['best']}"
+                f"better {e['best']}. {e['why']}"
                 for e in s["errors"]
             ],
             f"PGN: {path}",
@@ -324,10 +366,17 @@ class GameSession:
         return path
 
     def close(self) -> None:
-        with contextlib.suppress(chess.engine.EngineError, OSError):
-            self.engine.quit()
+        for engine in (self.engine, self.limited):
+            if engine is not None:
+                with contextlib.suppress(chess.engine.EngineError, OSError):
+                    engine.quit()
 
     # --- internals -------------------------------------------------------------------------
+
+    def _limited_move(self) -> chess.Move | None:
+        assert self.limited is not None
+        result = self.limited.play(self.board, chess.engine.Limit(time=STOCKFISH_MOVE_S))
+        return result.move
 
     def _current_lines(self) -> list[Line]:
         if self._lines is None:
@@ -360,6 +409,7 @@ class GameSession:
         best_line: str = "",
         spent: float | None = None,
         warned: bool = False,
+        coaching: Coaching | None = None,
     ) -> None:
         san = self.board.san(move)
         self.board.push(move)
@@ -378,6 +428,7 @@ class GameSession:
                 spent_s=spent,
                 hinted=by == "me" and self._hint_used,
                 warned=warned,
+                coaching=coaching,
             )
         )
         self._new_turn()
@@ -389,5 +440,5 @@ class GameSession:
 
 
 def _describe(settings: PlaySettings, colour: str) -> str:
-    text = f"Training game as {colour} vs an engine playing like ~{settings.rating}"
+    text = f"Training game as {colour} vs {settings.opponent_label}"
     return f"{text} (from game {settings.source_game})" if settings.source_game else text

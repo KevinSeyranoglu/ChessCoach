@@ -270,6 +270,44 @@ def analyze(
         typer.echo(f"  tagged errors      {d.tagged_moves:>9,}")
 
 
+@app.command("lichess-styles")
+def lichess_styles(
+    ctx: typer.Context,
+    month: Annotated[
+        str | None,
+        typer.Option("--month", help="Lichess monthly file, YYYY-MM (default: two months ago)."),
+    ] = None,
+    per_band: Annotated[
+        int, typer.Option("--per-band", min=20, help="Players sampled per 100-point band.")
+    ] = 200,
+    max_mb: Annotated[
+        int, typer.Option("--max-mb", min=4, help="Download at most this much of the file.")
+    ] = 64,
+    workers: Annotated[
+        int | None, typer.Option("--workers", min=1, help="Engine processes (default: config).")
+    ] = None,
+) -> None:
+    """Measure Lichess players' style per rating band, for Play opponents above 1200."""
+    from chesscoach.play.lichess import LichessError, build_styles
+
+    cfg: Config = ctx.obj
+    try:
+        report = build_styles(cfg, month=month, per_band=per_band, max_mb=max_mb, workers=workers)
+    except (LichessError, EngineError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    except KeyboardInterrupt:
+        typer.echo("Interrupted; analysed positions are cached. Run again to continue.", err=True)
+        raise typer.Exit(code=130) from None
+    typer.echo(f"Lichess {report.month}: {report.games_scanned:,} games scanned")
+    typer.echo(f"  players sampled    {report.sides:>9,}")
+    typer.echo(f"  positions          {report.positions:>9,}")
+    typer.echo(f"  analysed now       {report.positions_analysed:>9,}")
+    for band, moves in sorted(report.bands.items()):
+        typer.echo(f"  Lichess {band}-{band + 99}  {moves:>7,} moves")
+    typer.echo(f"Saved {report.path}")
+
+
 @app.command()
 def profile(
     ctx: typer.Context,

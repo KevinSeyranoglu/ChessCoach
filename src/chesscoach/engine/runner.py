@@ -247,14 +247,29 @@ def run_analysis(
     workers: int | None = None,
     progress: Callable[[int, int, float], None] | None = None,
 ) -> AnalysisReport:
+    nodes = cfg.engine.deep_nodes if deep else cfg.engine.nodes
+    wanted = select_positions(cfg, games=games, since=since, deep=deep)
+    report = evaluate_positions(cfg, wanted, nodes=nodes, workers=workers, progress=progress)
+    report.derived = derive_analysis(cfg)
+    return report
+
+
+def evaluate_positions(
+    cfg: Config,
+    wanted: Sequence[tuple[int, str]],
+    *,
+    nodes: int | None = None,
+    workers: int | None = None,
+    progress: Callable[[int, int, float], None] | None = None,
+) -> AnalysisReport:
+    """Evaluate (position_key, epd) pairs into the cache, skipping cached ones."""
     path = resolve_engine(cfg.engine.path)
     name = engine_name(path)
-    nodes = cfg.engine.deep_nodes if deep else cfg.engine.nodes
+    nodes = nodes or cfg.engine.nodes
     spec = EngineSpec(path, nodes, cfg.engine.multipv, cfg.engine.hash_mb)
     sid = settings_id(name, nodes, cfg.engine.multipv)
     n_workers = workers or cfg.engine.effective_workers
 
-    wanted = select_positions(cfg, games=games, since=since, deep=deep)
     started = time.monotonic()
     with open_cache(cfg.paths.engine_cache_path) as cache:
         register_settings(cache, sid, name, nodes, cfg.engine.multipv)
@@ -274,7 +289,7 @@ def run_analysis(
         finally:
             writer.flush()
 
-    report = AnalysisReport(
+    return AnalysisReport(
         settings_id=sid,
         engine=name,
         positions_needed=len(wanted),
@@ -282,8 +297,6 @@ def run_analysis(
         positions_analysed=analysed,
         seconds=time.monotonic() - started,
     )
-    report.derived = derive_analysis(cfg)
-    return report
 
 
 class _CacheWriter:

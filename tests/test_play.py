@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import random
 import shutil
 from pathlib import Path
@@ -12,11 +13,13 @@ from streamlit.testing.v1 import AppTest
 
 from chesscoach.coach.memory import CoachMemory
 from chesscoach.config import CONFIG_ENV, ClassificationConfig, Config
+from chesscoach.dashboard.common import get_config
 from chesscoach.db import connect
 from chesscoach.engine.derive import derive_analysis
 from chesscoach.engine.scores import Eval, win_percent
-from chesscoach.play import core, session
+from chesscoach.play import core, lichess, session
 from chesscoach.play.core import CLASSES, Line, Style, choose_move, judge, move_class
+from chesscoach.play.explain import Explainer
 from chesscoach.play.session import GameSession, PlaySettings
 from tests.conftest import fake_evals, write_cache
 
@@ -231,3 +234,79 @@ def test_play_page_setup_renders(analysed: Config, monkeypatch: pytest.MonkeyPat
     assert not at.exception, [e.value for e in at.exception]
     assert at.title[0].value == "Play"
     assert any(b.label == "Start" for b in at.button)
+
+
+def test_play_page_opponent_choices(analysed: Config, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert analysed.source is not None
+    monkeypatch.setenv(CONFIG_ENV, str(analysed.source))
+    get_config.clear()  # cached per process: an earlier page test left its own config
+    script = (
+        "from chesscoach.dashboard.views import play\n"
+        "from chesscoach.stats.filters import GameFilter\n"
+        "play.render(GameFilter())\n"
+    )
+
+    def page(opponent: str) -> AppTest:
+        at = AppTest.from_string(script, default_timeout=30)
+        at.session_state["play_opponent"] = opponent
+        at.run()
+        assert not at.exception, [e.value for e in at.exception]
+        return at
+
+    at = page("Stockfish")
+    assert at.select_slider[0].label == "Stockfish strength (Elo)"
+    assert any(b.label == "Start" for b in at.button)
+
+    at = page("Lichess players")  # no data yet: explains how to get it
+    assert "chesscoach lichess-styles" in at.info[0].value
+    assert not any(b.label == "Start" for b in at.button)
+
+    data = {"bands": {"1600": {"moves": 9_999, "sides": 1, "counts": {}, "book": {}}}}
+    path = lichess.styles_path(analysed)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    at = page("Lichess players")
+    assert at.select_slider[0].label == "Plays like Lichess players rated"
+    assert at.select_slider[0].options == ["1600–1699"]
+
+
+def test_own_ratings(analysed: Config, monkeypatch: pytest.MonkeyPatch) -> None:
+    with connect(analysed.paths.db_path, read_only=True) as con:
+        assert core.own_ratings(con) == []  # three games: far too few moves
+        monkeypatch.setattr(core, "MIN_STYLE_MOVES", 1)
+        elos = {r[0] for r in con.execute("SELECT opp_pre_elo FROM game_facts").fetchall()}
+        ratings = core.own_ratings(con)
+    assert ratings
+    assert all(any(abs(r - e) <= core.OWN_WINDOW for e in elos) for r in ratings)
+
+
+@needs_stockfish
+def test_stockfish_opponent(analysed: Config, fast: None) -> None:
+    def book(board: chess.Board) -> list[tuple[chess.Move, int]]:
+        return [(chess.Move.from_uci("g2g3"), 5)]
+
+    settings = PlaySettings(my_color=chess.BLACK, seed=4, opponent="stockfish", rating=1320)
+    assert settings.opponent_label == "Stockfish limited to 1320 Elo"
+    game = GameSession(analysed, settings, Style.fallback(), book=book)
+    try:
+        assert game.limited is not None and len(game.records) == 1 and game.my_turn
+        assert game.book_moves == 0  # Stockfish ignores the human book
+        assert game.records[0].classification in CLASSES
+        assert "Stockfish limited to 1320 Elo" in game.pgn()
+    finally:
+        game.close()
+
+
+@needs_stockfish
+def test_session_coaches_the_players_mistakes(analysed: Config, fast: None) -> None:
+    fen = "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"
+    settings = PlaySettings(my_color=chess.BLACK, start_fen=fen, seed=5)
+    game = GameSession(analysed, settings, Style.fallback(), explainer=Explainer())
+    try:
+        game.try_move("d8h4", confirm=True)  # hangs the queen
+        coaching = game.records[0].coaching
+        assert coaching is not None and "queen on h4" in coaching.why
+        assert game.summary()["errors"][0]["why"] == coaching.why
+        assert "queen on h4" in game.pgn()
+    finally:
+        game.close()

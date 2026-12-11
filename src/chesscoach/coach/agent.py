@@ -31,6 +31,7 @@ from chesscoach.coach.memory import CoachMemory, SessionRecord
 from chesscoach.coach.tools import ToolBox, ToolInputError, api_tools
 from chesscoach.config import Config
 from chesscoach.engine.runner import EngineError
+from chesscoach.knowledge.index import KnowledgeBase, KnowledgeError, find_quotes, kb_path
 
 log = logging.getLogger(__name__)
 
@@ -73,8 +74,18 @@ exercises.
 - Before a training plan, read get_coaching_history and follow up on earlier \
 recommendations. Save each new concrete recommendation with save_recommendation, \
 including the evidence it rests on.
-- Do not quote books, authors or websites, or attribute advice to them; general chess \
-principles in your own words are fine.
+
+Sources
+- To support a principle with a source, call search_knowledge and use what it returns: \
+Capablanca's "Chess Fundamentals" (1921), Staunton's "Blue Book of Chess" (1910) and \
+Wikipedia chess articles. Quote only text that appears verbatim in a returned passage, \
+check it with verify_quote, and cite it with the passage's cite_as. Never attribute a \
+statement to a book, author or website unless a returned passage contains it; general \
+chess principles in your own words need no source.
+- The old books use descriptive notation (P-K4, Kt = knight); translate to algebraic \
+only when you are sure, and say that you did.
+- For opening lines use get_opening_reference (Lichess names and moves) together with \
+the player's own results from get_openings.
 
 Write in Markdown, concise and well structured; headings only for longer reports."""
 
@@ -211,6 +222,14 @@ class Coach:
             messages.append({"role": "user", "content": results})
 
         answer = "".join(texts).strip()
+        unverified = unverified_quotes(self.cfg, answer)
+        if unverified:
+            note = (
+                "\n\n---\n*Could not verify these quotations against the knowledge base; "
+                "treat them as paraphrase, not quotes:* " + "; ".join(f"“{q}”" for q in unverified)
+            )
+            answer += note
+            cb.on_text(note)
         self.memory.save_session(
             SessionRecord(
                 session_id=session_id,
@@ -308,3 +327,20 @@ def make_client(cfg: Config) -> anthropic.Anthropic:
             "(see .env.example), export it, or run `ant auth login`."
         )
     return client
+
+
+def unverified_quotes(cfg: Config, answer: str) -> list[str]:
+    """Quotations (6+ words) in an answer that the knowledge base does not contain.
+
+    The coach is told to quote only verified passages; this check makes that a
+    guarantee the reader can see rather than a promise. Without a knowledge base,
+    every quotation is unverified.
+    """
+    quotes = find_quotes(answer)
+    if not quotes:
+        return []
+    try:
+        kb = KnowledgeBase(kb_path(cfg))
+    except KnowledgeError:
+        return quotes
+    return [q for q in quotes if not kb.verify_quote(q)]

@@ -33,6 +33,14 @@ def render(f: GameFilter) -> None:
         coach = st.session_state.get("coach") or Coach(cfg)
     except (CoachError, ConfigError) as exc:
         st.warning(str(exc))
+        st.info(
+            "**No key needed in Claude Code.** The same coach (same tools, rules and "
+            "memory) runs in Claude Code on your Claude subscription: open Claude Code in "
+            "this project folder, approve the `chesscoach` MCP server once, then ask "
+            "things like *review my latest game* or use `/mcp__chesscoach__weaknesses`. "
+            "This page's chat needs an Anthropic API key in `.env`."
+        )
+        _memory(cfg)
         return
     st.session_state["coach"] = coach
     st.session_state.setdefault("coach_history", None)
@@ -109,3 +117,27 @@ def render(f: GameFilter) -> None:
             st.caption(f"≈ ${cost:.2f} · session {answer.session_id}")
     st.session_state["coach_history"] = answer.messages
     log.append(("assistant", answer.text, lookups))
+
+
+def _memory(cfg: Any) -> None:
+    """Coaching memory, readable with or without an API key."""
+    from chesscoach.coach.memory import CoachMemory
+
+    memory = CoachMemory(cfg.paths.coach_db_path)
+    st.subheader("Open training recommendations")
+    recs = memory.recommendations("open")
+    if not recs:
+        st.caption("None yet. Ask the coach for a training plan; it saves its recommendations.")
+    for r in recs:
+        with st.container(border=True):
+            st.markdown(f"**{r['title']}** · *{r['focus_area'].replace('_', ' ')}*")
+            st.markdown(r["details"])
+            st.caption(f"Evidence: {r['evidence']} · id {r['rec_id']}")
+    st.subheader("Recent coaching sessions")
+    sessions = memory.recent_sessions(10)
+    if not sessions:
+        st.caption("No sessions yet.")
+    for s in sessions:
+        title = str(s["question"]).splitlines()[0][:100]
+        with st.expander(f"{s['started_at']:%Y-%m-%d %H:%M} · {s['kind']} · {title}"):
+            st.markdown(s["answer"])

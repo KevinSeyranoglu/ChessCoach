@@ -1,0 +1,119 @@
+# Knowledge-base sources and their licences. Only what is listed and enabled here is
+# downloaded (`chesscoach kb fetch`) and indexed (`chesscoach kb build`); the coach can
+# only cite what the index contains. Each fetch records the exact URL, retrieval time,
+# size and SHA-256 of every file in data/knowledge/manifest.json.
+#
+# Inclusion rule: free to use where the player lives, which we do not assume. Books are
+# enabled only if public domain in the US *and* in life+70 countries (author died before
+# 1955). US-only public-domain books are listed but disabled; enable them if they are
+# public domain where you are.
+
+[[source]]
+id = "capablanca-fundamentals"
+kind = "book"
+format = "gutenberg"
+title = "Chess Fundamentals"
+author = "José Raúl Capablanca"
+year = 1921
+url = "https://www.gutenberg.org/cache/epub/33870/pg33870.txt"
+landing = "https://www.gutenberg.org/ebooks/33870"
+license = "Public domain"
+license_note = "A 1934 printing: the 1921 text plus a one-page 1934 preface by Capablanca. The '(c) 1949 by Olga Capablanca' line is the renewal of the 1921 copyright, whose US term ended on 31 Dec 2016; Project Gutenberg cleared the whole text for the US. The author died in 1942, so all of it is public domain in life+70 countries since 2013. The book's historical 'All rights reserved' notice no longer applies."
+notation = "check the passage (algebraic or descriptive)"
+enabled = true
+
+[[source]]
+id = "staunton-blue-book"
+kind = "book"
+format = "gutenberg"
+title = "The Blue Book of Chess"
+author = "Howard Staunton (revised edition)"
+year = 1910
+url = "https://www.gutenberg.org/cache/epub/16377/pg16377.txt"
+landing = "https://www.gutenberg.org/ebooks/16377"
+license = "Public domain"
+license_note = "Revised edition published 1910 (public domain in the US); Staunton died in 1874 and the 1910 revision credits no living author, so it is also public domain in life+70 countries. Text from Project Gutenberg. Opening theory is 1870-1910."
+notation = "descriptive (e.g. P-K4)"
+enabled = true
+
+[[source]]
+id = "lasker-chess-strategy"
+kind = "book"
+format = "gutenberg"
+title = "Chess Strategy"
+author = "Edward Lasker"
+year = 1915
+url = "https://www.gutenberg.org/cache/epub/5614/pg5614.txt"
+landing = "https://www.gutenberg.org/ebooks/5614"
+license = "Public domain in the US only"
+license_note = "Published 1915 (public domain in the US); the author died in 1981, so it can still be under copyright in life+70 countries. Disabled by default."
+notation = "descriptive"
+enabled = false
+
+[[source]]
+id = "lasker-chess-and-checkers"
+kind = "book"
+format = "gutenberg"
+title = "Chess and Checkers: the Way to Mastership"
+author = "Edward Lasker"
+year = 1918
+url = "https://www.gutenberg.org/cache/epub/4913/pg4913.txt"
+landing = "https://www.gutenberg.org/ebooks/4913"
+license = "Public domain in the US only"
+license_note = "Published 1918 (public domain in the US); the author died in 1981, so it can still be under copyright in life+70 countries. Disabled by default."
+notation = "descriptive"
+enabled = false
+
+[[source]]
+id = "lichess-openings"
+kind = "openings"
+format = "lichess_tsv"
+title = "Lichess chess-openings"
+author = "Lichess contributors"
+year = 2024
+urls = [
+    "https://raw.githubusercontent.com/lichess-org/chess-openings/master/a.tsv",
+    "https://raw.githubusercontent.com/lichess-org/chess-openings/master/b.tsv",
+    "https://raw.githubusercontent.com/lichess-org/chess-openings/master/c.tsv",
+    "https://raw.githubusercontent.com/lichess-org/chess-openings/master/d.tsv",
+    "https://raw.githubusercontent.com/lichess-org/chess-openings/master/e.tsv",
+]
+landing = "https://github.com/lichess-org/chess-openings"
+license = "CC0 1.0"
+license_note = "Opening names (ECO) and move sequences; the repository dedicates them to the public domain (CC0)."
+enabled = true
+
+[[source]]
+id = "wikipedia"
+kind = "encyclopedia"
+format = "wikipedia"
+title = "Wikipedia chess articles"
+author = "Wikipedia contributors"
+year = 2026
+landing = "https://en.wikipedia.org/"
+license = "CC BY-SA 4.0"
+license_note = "Text under CC BY-SA 4.0: cite the article title and URL (kept per passage); adaptations must stay CC BY-SA. Fetched as plain text through the MediaWiki API; the revision id of each article is recorded."
+enabled = true
+articles = [
+    # tactics
+    "Chess tactic", "Fork (chess)", "Pin (chess)", "Skewer (chess)", "Discovered attack",
+    "Double check", "Zwischenzug", "Deflection (chess)", "Decoy (chess)",
+    "Overloading (chess)", "Interference (chess)", "Undermining (chess)",
+    "Desperado (chess)", "Sacrifice (chess)", "Back-rank checkmate", "Smothered mate",
+    "Checkmate pattern", "Blunder (chess)",
+    # strategy and pawn structure
+    "Chess strategy", "Pawn structure", "Isolated pawn", "Passed pawn",
+    "Doubled pawns", "Backward pawn", "Outpost (chess)", "Open file", "Fianchetto",
+    "Development (chess)", "Tempo (chess)", "Initiative (chess)", "Prophylaxis (chess)",
+    "Chess piece relative value", "The exchange (chess)", "Castling",
+    # endgames
+    "Chess endgame", "Zugzwang", "Opposition (chess)", "Triangulation (chess)",
+    "Key square", "King and pawn versus king endgame", "Rook and pawn versus rook endgame",
+    "Lucena position", "Philidor position", "Pawnless chess endgame",
+    # openings the player meets often
+    "Chess opening", "Scotch Game", "Italian Game", "Ruy Lopez", "Queen's Gambit",
+    "London System", "Englund Gambit", "Nimzowitsch Defence", "Bishop's Opening",
+    "Three Knights Opening", "Vienna Game", "Center Game", "Van 't Kruijs Opening",
+    # practical play
+    "Time control", "Fast chess", "Touch-move rule", "Chess problem",
+]

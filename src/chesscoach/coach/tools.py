@@ -28,6 +28,7 @@ from chesscoach.coach.memory import FOCUS_AREAS, STATUSES, CoachMemory
 from chesscoach.config import Config
 from chesscoach.db import connect
 from chesscoach.engine.runner import EngineSpec, evaluate, open_engine, resolve_engine
+from chesscoach.knowledge.index import KnowledgeBase, KnowledgeError, kb_path
 from chesscoach.patterns.tags import TAGS, VALUES
 from chesscoach.stats import explore, profile, queries
 from chesscoach.stats.filters import GameFilter
@@ -215,6 +216,50 @@ TOOL_SPECS: list[dict[str, Any]] = [
             "Always filter game_facts with is_standard AND my_outcome <> 'aborted'."
         ),
         "input_schema": _schema({"sql": {"type": "string"}}, ["sql"]),
+    },
+    {
+        "name": "search_knowledge",
+        "description": (
+            "Search the chess knowledge base: Capablanca's 'Chess Fundamentals' (1921), "
+            "Staunton's 'Blue Book of Chess' (1910) and Wikipedia chess articles. Returns "
+            "passages verbatim with source, author, year, location and licence. Keyword "
+            "query; the old books use descriptive notation (P-K4) and older spelling "
+            "(Kt = knight). Only these passages may be quoted or attributed to a source."
+        ),
+        "input_schema": _schema(
+            {
+                "query": {"type": "string"},
+                "source_id": {
+                    "type": "string",
+                    "enum": ["capablanca-fundamentals", "staunton-blue-book", "wikipedia"],
+                },
+                "limit": {"type": "integer", "description": "Default 5, max 10."},
+            },
+            ["query"],
+        ),
+    },
+    {
+        "name": "get_opening_reference",
+        "description": (
+            "Named opening lines from the Lichess opening list (ECO code, name, moves in "
+            "SAN). Query by name words ('Scotch Classical') or ECO code ('C45')."
+        ),
+        "input_schema": _schema(
+            {
+                "query": {"type": "string"},
+                "limit": {"type": "integer", "description": "Default 15, max 40."},
+            },
+            ["query"],
+        ),
+    },
+    {
+        "name": "verify_quote",
+        "description": (
+            "Check that a quotation appears verbatim in the knowledge base (case, quote "
+            "marks and spacing ignored; '...' may elide words). Returns the passages that "
+            "contain it, or none. Call it before quoting a source."
+        ),
+        "input_schema": _schema({"quote": {"type": "string"}}, ["quote"]),
     },
     {
         "name": "get_coaching_history",
@@ -476,6 +521,50 @@ def _analyze(box: ToolBox, a: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _kb(box: ToolBox) -> KnowledgeBase:
+    try:
+        return KnowledgeBase(kb_path(box.cfg))
+    except KnowledgeError as exc:
+        raise ToolInputError(str(exc)) from exc
+
+
+def _search_kb(box: ToolBox, a: dict[str, Any]) -> dict[str, Any]:
+    source = a.get("source_id")
+    if source is not None:
+        source = _text(source, "source_id")
+    hits = _kb(box).search(
+        _text(a["query"], "query"), source_id=source, limit=_int(a, "limit", 5, 1, 10)
+    )
+    for h in hits:
+        h.pop("score", None)
+        h["cite_as"] = _citation(h)
+    return {
+        "passages": hits,
+        "notes": (
+            "Quote only text that appears in a passage, verbatim, and cite it with cite_as. "
+            "Old books: descriptive notation (P-K4 = e4 for White), Kt = knight."
+        ),
+    }
+
+
+def _openings_ref(box: ToolBox, a: dict[str, Any]) -> dict[str, Any]:
+    lines = _kb(box).openings(_text(a["query"], "query"), _int(a, "limit", 15, 1, 40))
+    return {"lines": lines, "source": "Lichess chess-openings (CC0)"}
+
+
+def _verify(box: ToolBox, a: dict[str, Any]) -> dict[str, Any]:
+    hits = _kb(box).verify_quote(_text(a["quote"], "quote"))
+    for h in hits:
+        h["cite_as"] = _citation(h)
+    return {"verified": bool(hits), "found_in": hits}
+
+
+def _citation(h: dict[str, Any]) -> str:
+    if h["source_id"] == "wikipedia":
+        return f'Wikipedia, "{h["location"]}" ({h["doc_url"]}), CC BY-SA 4.0'
+    return f"{h['author']}, {h['source_title']} ({h['year']}), {h['location']}"
+
+
 _SQL_START = re.compile(r"^\s*(select|with)\b", re.IGNORECASE)
 
 
@@ -536,6 +625,9 @@ _HANDLERS: dict[str, Callable[[ToolBox, dict[str, Any]], dict[str, Any]]] = {
     "get_training_positions": _training,
     "analyze_position": _analyze,
     "run_sql": _sql,
+    "search_knowledge": _search_kb,
+    "get_opening_reference": _openings_ref,
+    "verify_quote": _verify,
     "get_coaching_history": _history,
     "save_recommendation": _save_rec,
     "update_recommendation": _update_rec,

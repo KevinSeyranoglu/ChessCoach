@@ -76,7 +76,7 @@ class ChessComClient:
         self._cfg = cfg
         self._session = session or requests.Session()
         if cfg.ipv4_only:
-            self._session.mount("https://", _IPv4Adapter())
+            self._session.mount("https://", IPv4Adapter())
         self._timeout = (min(_CONNECT_TIMEOUT_S, cfg.timeout_s), cfg.timeout_s)
         self._session.headers.update({"User-Agent": cfg.user_agent, "Accept": "application/json"})
         self._sleep = sleep
@@ -150,7 +150,7 @@ class ChessComClient:
         self._last_request = self._monotonic()
 
 
-class _IPv4Adapter(HTTPAdapter):
+class IPv4Adapter(HTTPAdapter):
     """Binding to an IPv4 source address makes IPv6 candidates fail instantly."""
 
     def init_poolmanager(self, *args: Any, **kwargs: Any) -> None:

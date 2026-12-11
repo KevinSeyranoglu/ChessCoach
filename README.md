@@ -40,6 +40,11 @@ official binary and set `[engine].path`.
 .venv/bin/chesscoach coach history         # past sessions
 .venv/bin/chesscoach coach recs            # saved training recommendations (--done ID)
 .venv/bin/chesscoach coach mcp             # serve the coach's tools over MCP (no API key)
+.venv/bin/chesscoach kb fetch              # download the knowledge-base sources (once)
+.venv/bin/chesscoach kb build              # index them into data/knowledge/kb.sqlite
+.venv/bin/chesscoach kb search "opposition king pawn"
+.venv/bin/chesscoach kb verify "exact words to check"
+.venv/bin/chesscoach kb sources            # every source with its licence and status
 .venv/bin/chesscoach --help
 ```
 
@@ -263,16 +268,18 @@ Two ways to run the coach, with the same tools, rules and memory:
 
 How it works (`coach/`):
 
-- **Tools, not a data dump.** Claude gets 15 tools (`coach/tools.py`) and decides what
+- **Tools, not a data dump.** Claude gets 18 tools (`coach/tools.py`) and decides what
   to look up: overview, weaknesses, time management, openings (and variations),
   opponents, progress (last N vs previous N), game list, one game move by move, pattern
   examples, training positions from your own errors, Stockfish on any position (with a
-  computed board description), read-only SQL, coaching history, and saving / updating
-  recommendations. Every lookup is shown as it happens.
+  computed board description), read-only SQL, knowledge-base search, opening reference,
+  quote checking, coaching history, and saving / updating recommendations. Every lookup
+  is shown as it happens.
 - **Grounded.** The system prompt requires numbers and sample sizes from tool results,
   compares you with your opponents as the baseline, forbids invented variations (engine
-  lines come from the cache or `analyze_position`), and forbids quoting or attributing
-  advice to books or authors (sources arrive with the knowledge base in M8).
+  lines come from the cache or `analyze_position`), and allows quoting or attributing
+  something to a source only when a knowledge-base search returned it (see Knowledge
+  base).
 - **Safe by construction.** The analytics database is opened read-only; model-written SQL
   must be a single SELECT/WITH, runs with external file/network access disabled and the
   configuration locked, and returns at most 200 rows. Tool inputs are validated and bad
@@ -292,6 +299,47 @@ Tests drive the MCP server through an in-process MCP client, and the API loop wi
 scripted client (no API calls): request settings, tool
 round trips, parallel calls, bad input, refusals, truncated tool calls, the tool budget,
 API errors, SQL sandboxing and memory.
+
+## Knowledge base
+
+The coach can back its explanations with real sources, and only with those
+(`knowledge/`). Sources are declared, with their licence and the evidence for it, in
+`src/chesscoach/knowledge/sources.toml`:
+
+| Source | Licence | In the index |
+|---|---|---|
+| Capablanca, *Chess Fundamentals* (1921 text, 1934 printing), Project Gutenberg | Public domain (US: Gutenberg-cleared; author died 1942) | 280 passages |
+| Staunton, *The Blue Book of Chess* (1910 revised edition), Project Gutenberg | Public domain | 646 passages |
+| 61 Wikipedia chess articles (tactics, strategy, endgames, your openings) | CC BY-SA 4.0, URL and revision id kept | 1,003 passages |
+| Lichess `chess-openings` (ECO, name, moves) | CC0 | 3,865 opening lines |
+| Edward Lasker, *Chess Strategy* / *Chess and Checkers* | Public domain in the US only | listed, disabled |
+
+Only sources that are free to use worldwide are enabled; the two US-only books can be
+switched on in `sources.toml` where they are public domain.
+
+- **Provenance.** `kb fetch` stores files exactly as received in `data/knowledge/raw`
+  and records URL, retrieval time, size and SHA-256 (plus Wikipedia page and revision
+  ids) in `data/knowledge/manifest.json`. It is polite and resumable (1 request/s,
+  honours `Retry-After`, skips files it already has).
+- **Passages.** Books are split along their own structure (part › chapter › section ›
+  example) and Wikipedia along article sections; passages of about 220 words never cross
+  a section. Text is verbatim except for removed Gutenberg marks (page numbers, italics
+  underscores, illustration placeholders, ASCII diagrams). Reference lists and
+  Wikipedia "Quotations" sections are left out, the latter because second-hand quotes
+  invite misattribution.
+- **Retrieval.** SQLite FTS5 with BM25 over text, section path and title: local,
+  deterministic, no embedding model or API. Claude forms the keyword queries.
+- **No invented quotes.** The coach may quote only passages a search returned and must
+  cite them by `cite_as` (author, title, year, location, or the Wikipedia URL and
+  licence). `verify_quote` checks wording character for character (case, quote marks
+  and spacing aside; `...` may elide words, order enforced). With the API coach every
+  quotation of six or more words in an answer is checked automatically, and any that
+  are not in the index are flagged under the answer.
+- **Caveat.** The old books use descriptive notation (P-K4, Kt) and 19th/early-20th
+  century opening theory; the coach is told to translate carefully and say so.
+
+Tools added to the coach: `search_knowledge`, `get_opening_reference`, `verify_quote`
+(19 tools via MCP, including `log_session`).
 
 ## Development
 
@@ -313,5 +361,5 @@ API errors, SQL sandboxing and memory.
 | M5 | Engine-based stats + pattern tags | done |
 | M6 | Full dashboard (8 pages) | done |
 | M7 | Claude coach (API + MCP for Claude Code) | done |
-| M8 | Knowledge base (RAG) | pending |
+| M8 | Knowledge base (RAG) | done |
 | M9 | Automated updates + reports | pending |

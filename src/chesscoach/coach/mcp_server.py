@@ -41,6 +41,8 @@ MCP_NOTE = """
 Working through MCP
 - These tools are your only access to the player's games; none of them edits the \
 games database.
+- Before quoting a source, confirm the exact words with verify_quote; if it finds \
+nothing, paraphrase instead and do not attribute the words to anyone.
 - When a coaching conversation reaches a conclusion (a review, a weakness report, a \
 plan or a substantial answer), call log_session once with a short summary, so future \
 sessions can follow up on it."""

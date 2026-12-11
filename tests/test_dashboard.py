@@ -99,3 +99,5 @@ def test_coach_page_without_credentials(analysed: Config, monkeypatch: pytest.Mo
     at.run()
     assert not at.exception, [e.value for e in at.exception]
     assert "ANTHROPIC_API_KEY" in at.warning[0].value
+    assert "Claude Code" in at.info[0].value
+    assert any("recommendations" in h.value for h in at.subheader)

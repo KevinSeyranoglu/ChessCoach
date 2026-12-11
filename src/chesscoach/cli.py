@@ -505,6 +505,108 @@ def coach_recs(
         typer.secho(f"    evidence: {r['evidence']}", fg=typer.colors.BRIGHT_BLACK)
 
 
+kb_app = typer.Typer(help="Chess knowledge base for the coach (licensed sources).")
+app.add_typer(kb_app, name="kb", no_args_is_help=True)
+
+
+@kb_app.command("fetch")
+def kb_fetch(
+    ctx: typer.Context,
+    force: Annotated[bool, typer.Option("--force", help="Download again.")] = False,
+) -> None:
+    """Download the enabled sources (see knowledge/sources.toml) into data/knowledge/raw."""
+    from chesscoach.knowledge.fetch import FetchError, fetch_sources
+
+    try:
+        report = fetch_sources(ctx.obj, force=force)
+    except FetchError as exc:
+        typer.echo(f"Download failed: {exc} (already-downloaded files are kept)", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(
+        f"Downloaded {len(report.downloaded)} file(s), {report.bytes / 1024:,.0f} KB; "
+        f"{report.skipped} already present"
+    )
+    for missing in report.missing:
+        typer.echo(f"  not found: {missing}", err=True)
+
+
+@kb_app.command("build")
+def kb_build(ctx: typer.Context) -> None:
+    """(Re)build the search index data/knowledge/kb.sqlite from the downloaded files."""
+    from chesscoach.knowledge.index import KnowledgeError, build_index
+
+    try:
+        report = build_index(ctx.obj)
+    except KnowledgeError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    for source, n in report.passages.items():
+        typer.echo(f"  {source:<28} {n:>6,} passages")
+    typer.echo(f"  {'opening lines':<28} {report.openings:>6,}")
+
+
+def _kb(cfg: Config) -> Any:
+    from chesscoach.knowledge.index import KnowledgeBase, KnowledgeError, kb_path
+
+    try:
+        return KnowledgeBase(kb_path(cfg))
+    except KnowledgeError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+
+
+@kb_app.command("search")
+def kb_search(
+    ctx: typer.Context,
+    query: Annotated[str, typer.Argument(help="Keywords, e.g. 'opposition king pawn'.")],
+    limit: Annotated[int, typer.Option(min=1, max=20)] = 5,
+) -> None:
+    """Search the knowledge base the way the coach does."""
+    for hit in _kb(ctx.obj).search(query, limit=limit):
+        typer.secho(f"\n[{hit['passage_id']}] {hit['doc_title']} — {hit['location']}", bold=True)
+        typer.secho(f"{hit['author']}, {hit['year']} · {hit['license']}", fg="bright_black")
+        typer.echo(hit["text"])
+
+
+@kb_app.command("verify")
+def kb_verify(
+    ctx: typer.Context, quote: Annotated[str, typer.Argument(help="Text to look for.")]
+) -> None:
+    """Check whether a quotation appears verbatim in the knowledge base."""
+    hits = _kb(ctx.obj).verify_quote(quote)
+    if not hits:
+        typer.echo("Not found in the knowledge base.")
+        raise typer.Exit(code=1)
+    for hit in hits:
+        typer.echo(
+            f"Found: {hit['author']}, {hit['doc_title']} ({hit['year']}) — {hit['location']}"
+        )
+
+
+@kb_app.command("sources")
+def kb_sources(ctx: typer.Context) -> None:
+    """Every configured source with its licence and whether it is in the index."""
+    from chesscoach.knowledge.index import KnowledgeBase, KnowledgeError, kb_path
+    from chesscoach.knowledge.sources import load_sources
+
+    try:
+        indexed = {s["source_id"]: s["passages"] for s in KnowledgeBase(kb_path(ctx.obj)).sources()}
+    except KnowledgeError:
+        indexed = {}
+    for src in load_sources(enabled_only=False):
+        state = (
+            "off"
+            if not src.enabled
+            else f"{indexed[src.id]:,} {'opening lines' if src.kind == 'openings' else 'passages'}"
+            if src.id in indexed
+            else "not built"
+        )
+        typer.secho(f"\n{src.title} — {src.author} ({src.year})  [{state}]", bold=True)
+        typer.echo(f"  licence: {src.license}")
+        typer.echo(f"  {src.license_note}")
+        typer.secho(f"  {src.landing}", fg="bright_black")
+
+
 def _display(value: Any) -> str:
     if value is None or value == "":
         return "(not set)"

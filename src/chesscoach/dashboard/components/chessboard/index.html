@@ -366,17 +366,21 @@
   }
 
   // --- dragging (mouse and touch); a press without movement stays a click -------------
+  // No pointer capture: it would retarget the click that follows a plain press to the
+  // board, and clicking a piece would stop selecting it. Moves and releases are
+  // followed on the window instead.
   const boardEl = document.getElementById("board");
   const ghost = document.getElementById("ghost");
 
   boardEl.addEventListener("pointerdown", event => {
     const cell = event.target.closest(".sq");
-    if (!args || !canMove() || !cell || !targets(cell.dataset.sq).length) return;
+    if (event.button !== 0 || !args || !canMove() || !cell || !targets(cell.dataset.sq).length) {
+      return;
+    }
     drag = { from: cell.dataset.sq, x: event.clientX, y: event.clientY, moved: false };
-    try { boardEl.setPointerCapture(event.pointerId); } catch (e) { /* not a live pointer */ }
   });
 
-  boardEl.addEventListener("pointermove", event => {
+  window.addEventListener("pointermove", event => {
     if (!drag) return;
     if (!drag.moved) {
       if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) return;
@@ -409,8 +413,8 @@
     if (to && targets(d.from).includes(to)) complete(d.from, to, shownPieces(), false);
     else draw();
   }
-  boardEl.addEventListener("pointerup", event => endDrag(event, false));
-  boardEl.addEventListener("pointercancel", event => endDrag(event, true));
+  window.addEventListener("pointerup", event => endDrag(event, false));
+  window.addEventListener("pointercancel", event => endDrag(event, true));
 
   function choosePromotion(move, pawn) {
     const white = pawn === "P";

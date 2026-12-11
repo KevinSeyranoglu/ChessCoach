@@ -243,10 +243,12 @@ def _game(game: GameSession) -> None:
         if hint and hint[0] == len(game.records):
             arrows.append([hint[1][:2], hint[1][2:4], HINT_ARROW])
         pending = game.pending
-        if pending is not None and pending.reply and st.session_state.get("play_why") == nonce:
-            reply = pending.reply.uci()
+        if pending is not None:
+            # The held-back move stays visible, so the board does not look stuck.
             arrows.append([pending.move.uci()[:2], pending.move.uci()[2:4], "#898781"])
-            arrows.append([reply[:2], reply[2:4], THREAT_ARROW])
+            if pending.reply and st.session_state.get("play_why") == nonce:
+                reply = pending.reply.uci()
+                arrows.append([reply[:2], reply[2:4], THREAT_ARROW])
         last = game.board.peek().uci() if game.board.move_stack else None
         interactive = game.my_turn and pending is None
         _board(

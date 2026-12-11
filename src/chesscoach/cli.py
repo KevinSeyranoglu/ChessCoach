@@ -8,8 +8,11 @@ from __future__ import annotations
 import dataclasses
 import os
 import shutil
+import socket
 import subprocess
 import sys
+import time
+import webbrowser
 from datetime import date
 from pathlib import Path
 from typing import Annotated, Any
@@ -183,6 +186,8 @@ def dashboard(
     env = dict(os.environ)
     if cfg.source is not None:
         env[CONFIG_ENV] = str(cfg.source)
+    # Always headless: otherwise Streamlit's first run stops at an email prompt in the
+    # terminal and the page never loads. The browser is opened here instead.
     cmd = [
         sys.executable,
         "-m",
@@ -192,11 +197,30 @@ def dashboard(
         "--server.port",
         str(port),
         "--server.headless",
-        str(no_browser).lower(),
+        "true",
         "--browser.gatherUsageStats",
         "false",
     ]
-    raise typer.Exit(code=subprocess.call(cmd, env=env))
+    proc = subprocess.Popen(cmd, env=env)
+    try:
+        if not no_browser and _wait_for_port(port, proc):
+            webbrowser.open(f"http://localhost:{port}")
+        code = proc.wait()
+    except KeyboardInterrupt:  # Ctrl-C reaches Streamlit too; let it shut down
+        code = proc.wait()
+    raise typer.Exit(code=code)
+
+
+def _wait_for_port(port: int, proc: subprocess.Popen[bytes], timeout_s: float = 60.0) -> bool:
+    """True once the server accepts connections; False if it exits or takes too long."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline and proc.poll() is None:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+                return True
+        except OSError:
+            time.sleep(0.3)
+    return False
 
 
 def _run_ingest(cfg: Config, *, rebuild: bool, workers: int | None) -> None:

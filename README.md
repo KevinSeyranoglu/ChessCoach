@@ -1,8 +1,97 @@
 # ChessCoach
 
-Personal chess intelligence platform: collects your Chess.com games, stores them in
-DuckDB, analyses them with Stockfish, and (later) uses Claude as a coach that answers
-from evidence in your own games.
+[![CI](https://github.com/KevinSeyranoglu/ChessCoach/actions/workflows/ci.yml/badge.svg)](https://github.com/KevinSeyranoglu/ChessCoach/actions/workflows/ci.yml)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
+**A personal chess coach built on your own games.** ChessCoach downloads every game you
+have played on Chess.com, analyses each move with Stockfish, finds the mistakes that
+cost you the most, and turns them into training: games against an opponent that plays
+like your real opponents, with a coach that explains every bad move in plain words.
+
+![The coach explaining a blunder during a training game](docs/images/play-coach.gif)
+
+*A training game: the blunder check stops 2.Ba6??, explains why without giving away the
+better move, and after the move is played the coach shows the reason, the better line,
+a habit to build, how often this mistake costs the player in real games, and a passage
+from the chess literature with its citation. No AI is involved in any of it.*
+
+## What it does
+
+- **Collects and stores** your full Chess.com history (10,765 games here) incrementally,
+  keeping the raw API responses as the source of truth and loading them into DuckDB.
+- **Analyses** every position with Stockfish (570k positions, ~4 h on 24 cores, cached
+  so it is never redone) and classifies every move with Lichess's win-probability model.
+- **Diagnoses** what kind of mistakes you make, with nine board-checkable patterns
+  (hung piece, allowed fork, missed mate, …) measured against your opponents at the
+  same rating as the baseline.
+- **Dashboard** of ten pages: results vs. Elo expectation, openings, mistakes, engine
+  accuracy, time management, opponents, progress, a game explorer, the Play page and
+  an AI coach page.
+- **Trains** you: play against an opponent that copies the move-quality mix of real
+  players at a chosen rating (your own opponents, or Lichess players up to 2399), or
+  strength-limited Stockfish, with a blunder check, hints and a coach at the board.
+- **AI coach** (optional): Claude answers questions with 19 tools over your data, may
+  quote chess books only word for word, and keeps memory of its recommendations.
+- **Runs itself**: a daily systemd timer syncs new games, analyses them and writes
+  weekly and monthly reports with statistically tested trends.
+
+| Overview | Mistake patterns |
+|---|---|
+| ![Overview page](docs/images/overview.png) | ![Mistakes page](docs/images/mistakes.png) |
+| **Engine analysis** | **Game explorer** |
+| ![Engine analysis page](docs/images/engine.png) | ![Game explorer replaying a game](docs/images/explorer.png) |
+| **Openings** | **Progress** |
+| ![Openings page](docs/images/openings.png) | ![Progress page](docs/images/progress.png) |
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[Chess.com API] -->|sync: ETag, SHA-256| B[(raw JSON)]
+    B -->|ingest| C[(DuckDB: games, moves, positions)]
+    C -->|analyze: parallel Stockfish| D[(engine cache)]
+    D -->|derive: SQL| E[move analysis, pattern tags, accuracy]
+    E --> F[Dashboard]
+    E --> G[Weekly / monthly reports]
+    E --> H[Claude coach: API or MCP]
+    E --> P[Play: training games]
+    K[Gutenberg books, Wikipedia] -->|BM25 index| L[(knowledge base)]
+    L --> H
+    L --> P
+    M[Lichess open database] -->|lichess-styles| P
+```
+
+About 12,000 lines of Python in `src/chesscoach/` (collect, pgn, db, engine, patterns,
+stats, dashboard, play, coach, knowledge, reports, pipeline) and 265 tests.
+
+## Design decisions worth a look
+
+- **Raw data is the source of truth.** API responses are stored byte for byte; the
+  database can be rebuilt from them in seconds, and order-independent table
+  fingerprints prove an incremental build equals a full rebuild.
+- **Deterministic engine analysis.** Each worker runs Stockfish with one thread, a fixed
+  node budget and a cleared hash, so the same settings always give the same evaluation;
+  parallelism comes from many workers. Evaluations are cached by position, so a position
+  reached in many games, or later in Lichess games, is analysed once.
+- **Explanations you can check on the board.** Mistake tags and the coach's sentences
+  are computed from three moves (played, best, the opponent's best reply), never from a
+  language model's guess.
+- **No invented quotations.** Book passages are retrieved with BM25 and verified
+  character for character before they are shown; the API coach's answers are checked
+  automatically.
+- **The right baseline.** Every weakness is compared with the opponents in the same
+  games, who were paired at the player's rating, so "you blunder a lot" becomes "you
+  hang pieces 17% more often than players at your level".
+- **Measured, not assumed.** Validation found that Chess.com's per-game rating is the
+  rating *after* the game (pre-game ratings are reconstructed), that game accuracy
+  matches Lichess's formula and predicts winners better than Chess.com's own, and that
+  the training opponent's "1300" setting was really built from ~1085 players, which led
+  to offering only ratings the data covers.
+- **Safe AI tooling.** The coach's database is read-only; model-written SQL is limited to
+  one SELECT with file and network access disabled.
+
+Built with AI pair programming (Claude Code); commits note this with a co-author line.
 
 ## Setup
 
@@ -446,6 +535,15 @@ notification with the week's headline. `schedule show` prints the units first;
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
 .venv/bin/mypy
 ```
+
+GitHub Actions runs the same three checks on every push (`.github/workflows/ci.yml`),
+with Stockfish installed so the engine tests run too.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Data sources keep their own licences: Lichess games are
+CC0, Wikipedia passages CC BY-SA 4.0, and the books are public domain; none of them is
+stored in this repository.
 
 ## Status
 

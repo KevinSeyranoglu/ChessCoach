@@ -6,6 +6,12 @@
       "runtimeExecutable": ".venv/bin/chesscoach",
       "runtimeArgs": ["dashboard", "--no-browser", "--port", "8501"],
       "port": 8501
+    },
+    {
+      "name": "dashboard-alt",
+      "runtimeExecutable": ".venv/bin/chesscoach",
+      "runtimeArgs": ["dashboard", "--no-browser", "--port", "8502"],
+      "port": 8502
     }
   ]
 }

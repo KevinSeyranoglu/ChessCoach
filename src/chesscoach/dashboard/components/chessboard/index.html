@@ -4,6 +4,10 @@
   (works offline). Python sends the position, the legal moves and the piece SVGs;
   this page only draws and reports the move the user clicked as {uci, nonce}.
   It speaks Streamlit's component protocol directly through postMessage.
+
+  Below the board, a Chess.com-style move list and ⏮ ◀ ▶ ⏭ buttons (also the arrow,
+  Home and End keys) step through the game without a round trip to Python. Moves
+  can only be played from the latest position.
 -->
 <html>
 <head>
@@ -36,18 +40,49 @@
   #promo .opt { width: 64px; height: 64px; cursor: pointer; border-radius: 4px; }
   #promo .opt:hover { background: #e1e0d9; }
   .disabled .piece { cursor: default; }
+  #nav { display: flex; gap: 4px; margin-top: 6px; }
+  #nav button { flex: 1; height: 30px; border: 1px solid var(--grid); border-radius: 4px;
+                background: transparent; color: var(--ink); font-size: 14px; cursor: pointer; }
+  #nav button:hover:not(:disabled) { background: var(--grid); }
+  #nav button:disabled { opacity: 0.35; cursor: default; }
+  #nav button.behind { border-color: var(--me); color: var(--me); }
+  #moves { margin-top: 6px; max-height: 176px; overflow-y: auto; font-size: 13px;
+           color: var(--ink); border: 1px solid var(--grid); border-radius: 4px; }
+  #moves:empty { display: none; }
+  .row { display: grid; grid-template-columns: 3.2em 1fr 1fr; align-items: center; }
+  .row:nth-child(even) { background: color-mix(in srgb, var(--grid) 45%, transparent); }
+  .num { color: var(--muted); padding: 3px 0 3px 8px; }
+  .mv { padding: 3px 6px; margin: 1px 4px 1px 0; border-radius: 3px; cursor: pointer;
+        white-space: nowrap; }
+  .mv:hover { background: var(--grid); }
+  .mv.current { background: var(--grid); font-weight: 700; }
+  .mv .icon { margin-left: 4px; font-weight: 700; }
 </style>
 </head>
 <body>
-<div id="wrap">
-  <div id="board"></div>
-  <svg id="arrows"></svg>
-  <div id="promo"><div class="box"></div></div>
+<div id="all">
+  <div id="wrap">
+    <div id="board"></div>
+    <svg id="arrows"></svg>
+    <div id="promo"><div class="box"></div></div>
+  </div>
+  <div id="nav">
+    <button data-go="start" title="Start (Home / ↑)">⏮</button>
+    <button data-go="back" title="Previous move (←)">◀</button>
+    <button data-go="forward" title="Next move (→)">▶</button>
+    <button data-go="end" title="Latest position (End / ↓)">⏭</button>
+  </div>
+  <div id="moves"></div>
 </div>
 <script>
   const FILES = "abcdefgh";
   let args = null;
   let selected = null;
+  let view = 0;         // plies shown on the board; history.length = the live position
+  let lastNonce = null;
+
+  const history = () => args.history || [];
+  const live = () => view === history().length;
 
   function send(type, data) {
     window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, data || {}), "*");
@@ -85,8 +120,11 @@
     const size = Math.floor(Math.min(args.size || 480, window.innerWidth || 480) / 8) * 8;
     board.style.width = size + "px";
     board.innerHTML = "";
-    const pieces = parseFen(args.fen);
-    const last = args.last_move || "";
+    applyTheme();
+    const moves_ = history();
+    const fen = live() ? args.fen : view === 0 ? args.start_fen : moves_[view - 1].fen;
+    const pieces = parseFen(fen);
+    const last = (live() ? args.last_move : view > 0 ? moves_[view - 1].uci : "") || "";
     const moves = selected ? targets(selected) : [];
     const order = orderedSquares(args.orientation);
     order.forEach((sq, idx) => {
@@ -108,10 +146,126 @@
       cell.addEventListener("click", () => onClick(sq, pieces));
       board.appendChild(cell);
     });
-    document.getElementById("wrap").classList.toggle("disabled", !args.interactive);
+    document.getElementById("wrap").classList.toggle("disabled", !canMove());
     drawArrows(size, order);
-    send("streamlit:setFrameHeight", { height: size + 4 });
+    document.getElementById("all").style.width = size + "px";
+    drawNav();
+    drawMoves();
+    send("streamlit:setFrameHeight", { height: document.getElementById("all").offsetHeight + 4 });
   }
+
+  function canMove() { return args.interactive && live(); }
+
+  // Light or dark, read from the dashboard page itself: switching Streamlit's theme
+  // does not re-render components, so the colours Python chose could be stale.
+  function isDark() {
+    try {
+      const host = window.parent.document;
+      const el = host.querySelector(".stApp") || host.body;
+      const rgb = getComputedStyle(el).backgroundColor.match(/\d+/g);
+      if (rgb && rgb.length >= 3) return (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) < 128;
+    } catch (e) { /* cross-origin host */ }
+    return window.matchMedia("(prefers-color-scheme: dark)").matches;
+  }
+
+  function colors() { return (args.colors || {})[isDark() ? "dark" : "light"] || {}; }
+
+  function applyTheme() {
+    const c = colors();
+    ["ink", "muted", "grid", "me"].forEach(k => {
+      if (c[k]) document.documentElement.style.setProperty("--" + k, c[k]);
+    });
+  }
+
+  function drawNav() {
+    const n = history().length;
+    const state = { start: view > 0, back: view > 0, forward: view < n, end: view < n };
+    document.querySelectorAll("#nav button").forEach(b => {
+      b.disabled = !state[b.dataset.go];
+      b.classList.toggle("behind", b.dataset.go === "end" && view < n);
+    });
+  }
+
+  function drawMoves() {
+    const list = document.getElementById("moves");
+    list.innerHTML = "";
+    const moves_ = history();
+    if (!moves_.length) return;
+    const parts = (args.start_fen || "").split(" ");
+    const blackFirst = parts[1] === "b";
+    const firstNumber = parseInt(parts[5], 10) || 1;
+    const quality = colors().quality || [];
+    let row = null;
+    moves_.forEach((m, i) => {
+      const slot = i + (blackFirst ? 1 : 0);  // 0 = White's half of the row
+      if (slot % 2 === 0 || row === null) {
+        row = document.createElement("div");
+        row.className = "row";
+        row.insertAdjacentHTML("beforeend",
+          `<span class="num">${firstNumber + Math.floor(slot / 2)}.</span>`);
+        if (slot % 2 === 1) row.insertAdjacentHTML("beforeend", `<span class="mv">…</span>`);
+        list.appendChild(row);
+      }
+      const cell = document.createElement("span");
+      cell.className = "mv" + (view === i + 1 ? " current" : "");
+      cell.textContent = m.san;
+      if (m.icon) {
+        const icon = document.createElement("span");
+        icon.className = "icon";
+        icon.textContent = m.icon;
+        if (m.quality !== null && quality[m.quality]) icon.style.color = quality[m.quality];
+        cell.appendChild(icon);
+      }
+      cell.title = m.seconds !== null && m.seconds !== undefined ? `${m.seconds} s` : "";
+      cell.addEventListener("click", () => go(i + 1));
+      row.appendChild(cell);
+    });
+    // Keep the current move in sight, scrolling only the list (never the page).
+    const current = list.querySelector(".current") || list.lastElementChild;
+    const top = current.offsetTop - list.offsetTop;
+    if (top < list.scrollTop || top + current.offsetHeight > list.scrollTop + list.clientHeight) {
+      list.scrollTop = top - list.clientHeight / 2;
+    }
+  }
+
+  function go(ply) {
+    const target = Math.max(0, Math.min(history().length, ply));
+    if (target === view) return;
+    view = target;
+    selected = null;
+    draw();
+  }
+
+  const STEPS = {
+    start: () => go(0), back: () => go(view - 1), forward: () => go(view + 1),
+    end: () => go(history().length),
+  };
+  const KEYS = {
+    ArrowLeft: "back", ArrowRight: "forward", ArrowUp: "start", ArrowDown: "end",
+    Home: "start", End: "end",
+  };
+
+  function onKey(event) {
+    const t = event.target;
+    const typing = t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable
+      || (t.getAttribute && t.getAttribute("role") === "slider"));
+    const step = KEYS[event.key];
+    if (!args || typing || !step || event.altKey || event.ctrlKey || event.metaKey) return;
+    event.preventDefault();
+    STEPS[step]();
+  }
+
+  document.querySelectorAll("#nav button").forEach(b =>
+    b.addEventListener("click", () => STEPS[b.dataset.go]()));
+  window.addEventListener("keydown", onKey);
+  // The keys should work without clicking into the board first, so also listen on the
+  // dashboard page (same origin); replace the listener a previous board left behind.
+  try {
+    const host = window.parent;
+    if (host.__chessboardKeys) host.document.removeEventListener("keydown", host.__chessboardKeys);
+    host.__chessboardKeys = event => { if (document.body.isConnected) onKey(event); };
+    host.document.addEventListener("keydown", host.__chessboardKeys);
+  } catch (e) { /* cross-origin host: keys work once the board has focus */ }
 
   function drawArrows(size, order) {
     const svg = document.getElementById("arrows");
@@ -124,7 +278,7 @@
       return [(i % 8 + 0.5) * cell, (Math.floor(i / 8) + 0.5) * cell];
     };
     let html = "";
-    (args.arrows || []).forEach(([from, to, colour], n) => {
+    (live() ? args.arrows || [] : []).forEach(([from, to, colour], n) => {
       const [x1, y1] = centre(from);
       const [x2, y2] = centre(to);
       const id = "head" + n;
@@ -138,7 +292,7 @@
   }
 
   function onClick(sq, pieces) {
-    if (!args.interactive) return;
+    if (!canMove()) return;
     if (selected && targets(selected).includes(sq)) {
       const from = selected;
       selected = null;
@@ -177,12 +331,19 @@
   window.addEventListener("message", event => {
     if (!event.data || event.data.type !== "streamlit:render") return;
     args = event.data.args;
+    // A new position from Python (a move, a take-back): jump back to the live board.
+    if (args.nonce !== lastNonce || view > history().length) view = history().length;
+    lastNonce = args.nonce;
     selected = null;
     document.getElementById("promo").style.display = "none";
     draw();
   });
 
   window.addEventListener("resize", () => { if (args) draw(); });
+  // The page's theme follows the system by default; recolour once it has repainted.
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+    setTimeout(() => { if (args) { applyTheme(); draw(); } }, 300);
+  });
   send("streamlit:componentReady", { apiVersion: 1 });
 </script>
 </body>

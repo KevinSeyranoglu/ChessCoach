@@ -17,7 +17,7 @@ from typing import Any
 import plotly.graph_objects as go
 import streamlit as st
 
-_PALETTES: dict[str, dict[str, Any]] = {
+PALETTES: dict[str, dict[str, Any]] = {
     "light": {
         "series": ["#2a78d6", "#eb6834", "#1baf7a", "#eda100"],
         "win": "#2a78d6",
@@ -60,7 +60,7 @@ def palette() -> dict[str, Any]:
         theme_type = st.context.theme.type
     except AttributeError:  # older Streamlit: no theme detection
         theme_type = None
-    return _PALETTES["dark" if theme_type == "dark" else "light"]
+    return PALETTES["dark" if theme_type == "dark" else "light"]
 
 
 def time_class_color(time_class: str) -> str:

@@ -14,10 +14,11 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from chesscoach.dashboard.common import get_config, require_analysis
+from chesscoach.dashboard.theme import PALETTES
 from chesscoach.db import connect
 from chesscoach.engine.runner import EngineError
 from chesscoach.patterns.tags import TAGS
-from chesscoach.play.core import Style, load_style, opponent_book
+from chesscoach.play.core import CLASSES, Style, load_style, opponent_book
 from chesscoach.play.session import GameSession, PlaySettings
 from chesscoach.stats import explore
 from chesscoach.stats.filters import GameFilter
@@ -176,6 +177,9 @@ def _game(game: GameSession) -> None:
             interactive=interactive,
             nonce=nonce,
             size=BOARD_SIZE,
+            start_fen=game.start_fen,
+            history=_history(game),
+            colors=_colors(),
             key="play_board",
             default=None,
         )
@@ -192,7 +196,6 @@ def _game(game: GameSession) -> None:
         elif not game.over:
             _controls(game)
         _feedback(game)
-        _moves(game)
 
     if game.over:
         _finished(game)
@@ -280,20 +283,30 @@ def _feedback(game: GameSession) -> None:
         st.markdown(f"Your **{last.san}**: {last.classification}.")
 
 
-def _moves(game: GameSession) -> None:
-    black_first = chess.Board(game.start_fen).turn == chess.BLACK
-    start = chess.Board(game.start_fen).fullmove_number
-    rows = [
-        {
-            "#": start + (r.ply - 1 + black_first) // 2,
-            "Move": r.san + (f" {ICONS[r.classification]}" if r.by == "me" else ""),
-            "By": "You" if r.by == "me" else "Engine",
-            "Time (s)": round(r.spent_s, 1) if r.spent_s is not None else None,
-        }
-        for r in game.records
-    ]
-    if rows:
-        st.dataframe(pd.DataFrame(rows).iloc[::-1], hide_index=True, height=240)
+def _history(game: GameSession) -> list[dict[str, Any]]:
+    """Every move with the position after it, for stepping through the game on the board."""
+    board = chess.Board(game.start_fen)
+    out = []
+    for r in game.records:
+        board.push_uci(r.uci)
+        out.append(
+            {
+                "san": r.san,
+                "uci": r.uci,
+                "fen": board.fen(),
+                "icon": ICONS[r.classification] if r.by == "me" else "",
+                "quality": CLASSES.index(r.classification) if r.by == "me" else None,
+                "seconds": round(r.spent_s) if r.spent_s is not None else None,
+            }
+        )
+    return out
+
+
+def _colors() -> dict[str, dict[str, Any]]:
+    """Both palettes: the board picks one from the page it sits on, so a theme switch
+    (which does not rerun the script) recolours it too."""
+    keys = ("ink", "muted", "grid", "quality", "me")
+    return {mode: {k: p[k] for k in keys} for mode, p in PALETTES.items()}
 
 
 def _finished(game: GameSession) -> None:

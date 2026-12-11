@@ -16,6 +16,7 @@ from chesscoach.dashboard.views import (
     openings,
     opponents,
     overview,
+    play,
     progress,
     time_mgmt,
 )
@@ -41,6 +42,7 @@ PAGES = [
     (opponents, "Opponents", ":material/groups:", "opponents"),
     (progress, "Progress", ":material/trending_up:", "progress"),
     (explorer, "Game explorer", ":material/search:", "explorer"),
+    (play, "Play", ":material/sports_esports:", "play"),
     (coach, "Coach", ":material/school:", "coach"),
 ]
 

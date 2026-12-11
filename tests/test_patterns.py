@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import pandas as pd
 import pytest
 
 from chesscoach.config import Config
@@ -243,7 +244,11 @@ def test_explore_queries(ingested: Config) -> None:
         assert explore.game_list(con, f, outcomes=("loss",)).empty
 
         header = explore.game_header(con, "g3")
-        assert header is not None and header["my_accuracy"] is not None
+        assert header is not None
+        ours = run(con, "SELECT my_accuracy FROM game_accuracy WHERE game_id = 'g3'")[0][0]
+        # Our accuracy, not Chess.com's same-named column (None for these games).
+        assert header["my_accuracy"] == pytest.approx(ours)
+        assert pd.isna(header["chesscom_my_accuracy"])
         assert explore.game_header(con, "missing") is None
 
         moves = explore.game_moves(con, "g3")

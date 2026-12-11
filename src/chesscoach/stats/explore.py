@@ -61,7 +61,10 @@ def game_list(
 def game_header(con: duckdb.DuckDBPyConnection, game_id: str) -> dict[str, Any] | None:
     df = con.execute(
         """
-        SELECT g.*, a.my_accuracy, a.opp_accuracy, a.my_acpl, a.opp_acpl
+        SELECT g.* EXCLUDE (my_accuracy, opp_accuracy),
+               g.my_accuracy  AS chesscom_my_accuracy,   -- when Chess.com computed it
+               g.opp_accuracy AS chesscom_opp_accuracy,
+               a.my_accuracy, a.opp_accuracy, a.my_acpl, a.opp_acpl  -- ours (Lichess formula)
         FROM game_facts g LEFT JOIN game_accuracy a USING (game_id)
         WHERE g.game_id = ?
         """,

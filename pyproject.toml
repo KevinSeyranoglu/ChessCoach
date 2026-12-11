@@ -53,7 +53,7 @@ src = ["src", "tests"]
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
 # En dash and ellipsis are deliberate in UI text (ranges, open-ended values).
-allowed-confusables = ["–", "…", "›", "’", "‘"]
+allowed-confusables = ["–", "…", "›", "’", "‘", "×"]
 
 [tool.mypy]
 python_version = "3.11"

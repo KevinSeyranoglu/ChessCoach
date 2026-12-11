@@ -1,0 +1,189 @@
+<!doctype html>
+<!--
+  Click-to-move chessboard as a Streamlit component, with no external libraries
+  (works offline). Python sends the position, the legal moves and the piece SVGs;
+  this page only draws and reports the move the user clicked as {uci, nonce}.
+  It speaks Streamlit's component protocol directly through postMessage.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; padding: 0; background: transparent; font-family: system-ui, sans-serif; }
+  #wrap { position: relative; display: inline-block; user-select: none; }
+  #board { display: grid; grid-template-columns: repeat(8, 1fr); border-radius: 4px; overflow: hidden; }
+  .sq { position: relative; aspect-ratio: 1 / 1; }
+  .light { background: #ecdcc0; }
+  .dark { background: #b58863; }
+  .last.light { background: #f3e283; }
+  .last.dark { background: #d4b84a; }
+  .sel { box-shadow: inset 0 0 0 4px #2a78d6; }
+  .piece { position: absolute; inset: 0; cursor: pointer; }
+  .piece svg { width: 100%; height: 100%; display: block; }
+  .dot::after { content: ""; position: absolute; left: 36%; top: 36%; width: 28%; height: 28%;
+                border-radius: 50%; background: rgba(20, 20, 20, 0.28); }
+  .cap::after { content: ""; position: absolute; inset: 4%; border-radius: 50%;
+                box-shadow: inset 0 0 0 5px rgba(20, 20, 20, 0.28); }
+  .coord { position: absolute; font-size: 11px; font-weight: 600; pointer-events: none; }
+  .file { right: 3px; bottom: 1px; }
+  .rank { left: 3px; top: 1px; }
+  .light .coord { color: #b58863; }
+  .dark .coord { color: #ecdcc0; }
+  svg#arrows { position: absolute; inset: 0; pointer-events: none; }
+  #promo { position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+           background: rgba(0, 0, 0, 0.45); }
+  #promo .box { display: flex; gap: 6px; background: #fcfcfb; padding: 8px; border-radius: 6px; }
+  #promo .opt { width: 64px; height: 64px; cursor: pointer; border-radius: 4px; }
+  #promo .opt:hover { background: #e1e0d9; }
+  .disabled .piece { cursor: default; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="board"></div>
+  <svg id="arrows"></svg>
+  <div id="promo"><div class="box"></div></div>
+</div>
+<script>
+  const FILES = "abcdefgh";
+  let args = null;
+  let selected = null;
+
+  function send(type, data) {
+    window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, data || {}), "*");
+  }
+
+  function parseFen(fen) {
+    const squares = {};
+    fen.split(" ")[0].split("/").forEach((row, i) => {
+      let file = 0;
+      for (const ch of row) {
+        if (/\d/.test(ch)) { file += parseInt(ch, 10); }
+        else { squares[FILES[file] + (8 - i)] = ch; file += 1; }
+      }
+    });
+    return squares;
+  }
+
+  function orderedSquares(orientation) {
+    const out = [];
+    for (let r = 0; r < 8; r++) {
+      for (let f = 0; f < 8; f++) {
+        out.push(orientation === "white" ? FILES[f] + (8 - r) : FILES[7 - f] + (r + 1));
+      }
+    }
+    return out;
+  }
+
+  function targets(from) {
+    return (args.legal || []).filter(m => m.slice(0, 2) === from).map(m => m.slice(2, 4));
+  }
+
+  function draw() {
+    const board = document.getElementById("board");
+    // Fit the column: never wider than the frame Streamlit gives us.
+    const size = Math.floor(Math.min(args.size || 480, window.innerWidth || 480) / 8) * 8;
+    board.style.width = size + "px";
+    board.innerHTML = "";
+    const pieces = parseFen(args.fen);
+    const last = args.last_move || "";
+    const moves = selected ? targets(selected) : [];
+    const order = orderedSquares(args.orientation);
+    order.forEach((sq, idx) => {
+      const file = FILES.indexOf(sq[0]);
+      const rank = parseInt(sq[1], 10);
+      const cell = document.createElement("div");
+      cell.className = "sq " + ((file + rank) % 2 === 0 ? "dark" : "light");
+      if (last && (last.slice(0, 2) === sq || last.slice(2, 4) === sq)) cell.classList.add("last");
+      if (sq === selected) cell.classList.add("sel");
+      if (moves.includes(sq)) cell.classList.add(pieces[sq] ? "cap" : "dot");
+      if (idx % 8 === 0) cell.insertAdjacentHTML("beforeend", `<span class="coord rank">${rank}</span>`);
+      if (idx >= 56) cell.insertAdjacentHTML("beforeend", `<span class="coord file">${sq[0]}</span>`);
+      if (pieces[sq]) {
+        const p = document.createElement("div");
+        p.className = "piece";
+        p.innerHTML = args.pieces[pieces[sq]];
+        cell.appendChild(p);
+      }
+      cell.addEventListener("click", () => onClick(sq, pieces));
+      board.appendChild(cell);
+    });
+    document.getElementById("wrap").classList.toggle("disabled", !args.interactive);
+    drawArrows(size, order);
+    send("streamlit:setFrameHeight", { height: size + 4 });
+  }
+
+  function drawArrows(size, order) {
+    const svg = document.getElementById("arrows");
+    svg.setAttribute("width", size);
+    svg.setAttribute("height", size);
+    svg.setAttribute("viewBox", `0 0 ${size} ${size}`);
+    const cell = size / 8;
+    const centre = sq => {
+      const i = order.indexOf(sq);
+      return [(i % 8 + 0.5) * cell, (Math.floor(i / 8) + 0.5) * cell];
+    };
+    let html = "";
+    (args.arrows || []).forEach(([from, to, colour], n) => {
+      const [x1, y1] = centre(from);
+      const [x2, y2] = centre(to);
+      const id = "head" + n;
+      html += `<defs><marker id="${id}" markerWidth="4" markerHeight="4" refX="2.2" refY="2"
+                 orient="auto"><path d="M0,0 L4,2 L0,4 z" fill="${colour}"/></marker></defs>
+               <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${colour}"
+                 stroke-width="${cell * 0.16}" stroke-linecap="round" marker-end="url(#${id})"
+                 opacity="0.85"/>`;
+    });
+    svg.innerHTML = html;
+  }
+
+  function onClick(sq, pieces) {
+    if (!args.interactive) return;
+    if (selected && targets(selected).includes(sq)) {
+      const from = selected;
+      selected = null;
+      const promos = (args.legal || []).filter(m => m.slice(0, 4) === from + sq && m.length === 5);
+      if (promos.length) { choosePromotion(from + sq, pieces[from]); return; }
+      submit(from + sq);
+      return;
+    }
+    selected = targets(sq).length ? sq : null;
+    draw();
+  }
+
+  function choosePromotion(move, pawn) {
+    const white = pawn === "P";
+    const box = document.querySelector("#promo .box");
+    box.innerHTML = "";
+    ["q", "r", "b", "n"].forEach(p => {
+      const opt = document.createElement("div");
+      opt.className = "opt";
+      opt.innerHTML = args.pieces[white ? p.toUpperCase() : p];
+      opt.addEventListener("click", () => {
+        document.getElementById("promo").style.display = "none";
+        submit(move + p);
+      });
+      box.appendChild(opt);
+    });
+    document.getElementById("promo").style.display = "flex";
+  }
+
+  function submit(uci) {
+    send("streamlit:setComponentValue", { value: { uci: uci, nonce: args.nonce }, dataType: "json" });
+    args.interactive = false;  // wait for Python's answer
+    draw();
+  }
+
+  window.addEventListener("message", event => {
+    if (!event.data || event.data.type !== "streamlit:render") return;
+    args = event.data.args;
+    selected = null;
+    document.getElementById("promo").style.display = "none";
+    draw();
+  });
+
+  window.addEventListener("resize", () => { if (args) draw(); });
+  send("streamlit:componentReady", { apiVersion: 1 });
+</script>
+</body>
+</html>

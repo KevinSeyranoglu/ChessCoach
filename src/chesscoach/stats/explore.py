@@ -7,6 +7,7 @@ from typing import Any
 import duckdb
 import pandas as pd
 
+from chesscoach.patterns.tags import ONLY_MOVE_MARGIN
 from chesscoach.stats.filters import GameFilter
 
 OUTCOMES = ("win", "draw", "loss")
@@ -106,12 +107,51 @@ def tag_examples(
         f"""
         SELECT g.game_id, g.end_time, g.time_class, g.opponent, g.my_outcome,
                (mf.ply + 1) // 2 AS move_number, mf.san, mf.best_line, mf.win_loss,
-               mf.classification, g.url
-        FROM move_facts mf JOIN game_facts g USING (game_id)
+               mf.classification, g.url, p.epd AS epd_before
+        FROM move_facts mf
+        JOIN game_facts g USING (game_id)
+        JOIN moves mv USING (game_id, ply)
+        JOIN positions p ON p.position_key = mv.position_before
         WHERE {where} AND mf.is_mine AND mf.primary_tag = $tag
           AND (mf.classification IN ('mistake', 'blunder') OR mf.missed_mate)
         ORDER BY g.end_time DESC, mf.win_loss DESC
         LIMIT $limit
         """,
         {**params, "tag": tag, "limit": limit},
+    ).df()
+
+
+def training_positions(
+    con: duckdb.DuckDBPyConnection,
+    f: GameFilter,
+    tag: str | None = None,
+    phase: str | None = None,
+    limit: int = 10,
+) -> pd.DataFrame:
+    """Puzzles from my own games: positions where I erred and one move clearly stood out.
+
+    "Clearly" = the best move kept at least ONLY_MOVE_MARGIN more win% than the
+    second-best, so the position has a single answer worth training. Most recent
+    first; the solution is the engine's line from that position.
+    """
+    where, params = f.sql("g")
+    return con.execute(
+        f"""
+        SELECT g.game_id, g.end_time, g.time_class, (mf.ply + 1) // 2 AS move_number,
+               mf.color AS side_to_move, p.epd AS epd, mf.san AS played, mf.best_move,
+               mf.best_line AS solution, mf.win_before, mf.win_loss, mf.primary_tag,
+               mf.phase, g.url
+        FROM move_facts mf
+        JOIN game_facts g USING (game_id)
+        JOIN moves mv USING (game_id, ply)
+        JOIN positions p ON p.position_key = mv.position_before
+        WHERE {where} AND mf.is_mine
+          AND (mf.classification IN ('mistake', 'blunder') OR mf.missed_mate)
+          AND mf.best_margin >= $margin
+          AND ($tag IS NULL OR mf.primary_tag = $tag)
+          AND ($phase IS NULL OR mf.phase = $phase)
+        ORDER BY g.end_time DESC, mf.ply
+        LIMIT $limit
+        """,
+        {**params, "tag": tag, "phase": phase, "limit": limit, "margin": ONLY_MOVE_MARGIN},
     ).df()

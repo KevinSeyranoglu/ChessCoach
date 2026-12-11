@@ -84,3 +84,18 @@ def test_explorer_handles_untagged_moves(analysed: Config) -> None:
         for ply in range(plies, -1, -1):
             at.slider[0].set_value(ply).run()
             assert not at.exception, (game, ply, [e.value for e in at.exception])
+
+
+def test_coach_page_without_credentials(analysed: Config, monkeypatch: pytest.MonkeyPatch) -> None:
+    for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(analysed.paths.data_dir))
+    at = AppTest.from_string(
+        "from chesscoach.dashboard.views import coach\n"
+        "from chesscoach.stats.filters import GameFilter\n"
+        "coach.render(GameFilter())\n",
+        default_timeout=30,
+    )
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert "ANTHROPIC_API_KEY" in at.warning[0].value

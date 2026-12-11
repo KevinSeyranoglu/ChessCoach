@@ -79,6 +79,11 @@ class PathsConfig:
     def engine_cache_path(self) -> Path:
         return self.data_dir / "engine_cache.duckdb"
 
+    @property
+    def coach_db_path(self) -> Path:
+        """Coaching memory. Separate file: `rebuild` must never erase it."""
+        return self.data_dir / "coach.duckdb"
+
 
 @dataclass(frozen=True)
 class EngineConfig:
@@ -106,6 +111,17 @@ class ClassificationConfig:
     mistake: float = 20.0
 
 
+_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+@dataclass(frozen=True)
+class CoachConfig:
+    model: str = "claude-opus-5-5"
+    effort: str = "high"  # output_config.effort: low | medium | high | xhigh | max
+    max_tool_rounds: int = 25  # tool-use round trips per question before giving up
+    fallback: bool = True  # server-side refusal fallback ("default" routing)
+
+
 @dataclass(frozen=True)
 class LoggingConfig:
     level: str = "INFO"
@@ -118,6 +134,7 @@ class Config:
     paths: PathsConfig
     engine: EngineConfig = field(default_factory=EngineConfig)
     classification: ClassificationConfig = field(default_factory=ClassificationConfig)
+    coach: CoachConfig = field(default_factory=CoachConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     source: Path | None = None
 
@@ -145,7 +162,7 @@ def load_config(path: Path | None = None, env: Mapping[str, str] | None = None) 
         env = os.environ
 
     raw = _read_toml(path) if path is not None else {}
-    unknown = set(raw) - {"chesscom", "paths", "engine", "classification", "logging"}
+    unknown = set(raw) - {"chesscom", "paths", "engine", "classification", "coach", "logging"}
     if unknown:
         raise ConfigError(f"Unknown config section(s): {', '.join(sorted(unknown))}")
 
@@ -154,6 +171,7 @@ def load_config(path: Path | None = None, env: Mapping[str, str] | None = None) 
         paths=_parse_paths(raw, base_dir),
         engine=_parse_engine(raw),
         classification=_parse_classification(raw),
+        coach=_parse_coach(raw),
         logging=_parse_logging(raw, base_dir),
         source=path.resolve() if path is not None else None,
     )
@@ -241,6 +259,19 @@ def _parse_logging(raw: dict[str, Any], base_dir: Path) -> LoggingConfig:
         raise ConfigError(f"[logging] level must be one of {', '.join(sorted(_LOG_LEVELS))}")
     file = _str(sec, "file", "", "logging")
     return LoggingConfig(level=level, file=_path(file, base_dir) if file else None)
+
+
+def _parse_coach(raw: dict[str, Any]) -> CoachConfig:
+    sec = _section(raw, "coach", CoachConfig)
+    effort = _str(sec, "effort", "high", "coach")
+    if effort not in _EFFORTS:
+        raise ConfigError(f"[coach] effort must be one of {', '.join(_EFFORTS)}")
+    return CoachConfig(
+        model=_str(sec, "model", "claude-opus-5-5", "coach") or "claude-opus-5-5",
+        effort=effort,
+        max_tool_rounds=_int(sec, "max_tool_rounds", 25, "coach", minimum=1),
+        fallback=_bool(sec, "fallback", True, "coach"),
+    )
 
 
 def _section(raw: dict[str, Any], name: str, schema: type[Any]) -> dict[str, Any]:

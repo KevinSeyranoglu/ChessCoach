@@ -9,6 +9,7 @@ import streamlit as st
 from chesscoach.config import ConfigError
 from chesscoach.dashboard import common
 from chesscoach.dashboard.views import (
+    coach,
     engine,
     explorer,
     mistakes,
@@ -40,6 +41,7 @@ PAGES = [
     (opponents, "Opponents", ":material/groups:", "opponents"),
     (progress, "Progress", ":material/trending_up:", "progress"),
     (explorer, "Game explorer", ":material/search:", "explorer"),
+    (coach, "Coach", ":material/school:", "coach"),
 ]
 
 

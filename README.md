@@ -32,6 +32,14 @@ official binary and set `[engine].path`.
 .venv/bin/chesscoach analyze --deep  # re-analyse critical moments with deep_nodes
 .venv/bin/chesscoach profile         # engine-based playing profile (accuracy, errors, patterns)
 .venv/bin/chesscoach profile -t blitz --since 2026-06-01 --color black
+.venv/bin/chesscoach coach ask "Why do I lose so many blitz games on time?"
+.venv/bin/chesscoach coach review latest   # or a game id from the Game explorer
+.venv/bin/chesscoach coach weaknesses      # ranked by frequency and impact
+.venv/bin/chesscoach coach plan --weeks 4 --goal 1000
+.venv/bin/chesscoach coach chat            # conversation; keeps context until you exit
+.venv/bin/chesscoach coach history         # past sessions
+.venv/bin/chesscoach coach recs            # saved training recommendations (--done ID)
+.venv/bin/chesscoach coach mcp             # serve the coach's tools over MCP (no API key)
 .venv/bin/chesscoach --help
 ```
 
@@ -234,6 +242,57 @@ Statistical conventions (`stats/`):
 - The dashboard opens short-lived read-only connections, so `ingest` can update the
   database while it is running; cached results refresh when the database file changes.
 
+## AI coach
+
+Two ways to run the coach, with the same tools, rules and memory:
+
+1. **Through Claude Code or Claude Desktop — no API key.** The project's `.mcp.json`
+   registers `chesscoach coach mcp`, an MCP server exposing the coach's tools (plus
+   `log_session`) with the coaching rules as its instructions. Open Claude Code in this
+   folder, approve the `chesscoach` server once, and ask in plain words ("review my
+   latest game", "what are my three biggest weaknesses?"), or use the prompts
+   `/mcp__chesscoach__review`, `/mcp__chesscoach__weaknesses` and
+   `/mcp__chesscoach__plan`. Usage counts against your Claude subscription; nothing is
+   billed per call. Headless: `claude -p "what should I work on this week?"` from this
+   folder. Claude Desktop: add the same `command`/`args` to its MCP configuration.
+2. **Through the Anthropic API** — `chesscoach coach ...` and the dashboard's **Coach**
+   page (default model `claude-opus-5-5`, configurable under `[coach]`). Needs
+   `ANTHROPIC_API_KEY` (copy `.env.example` to `.env`, or export it, or `ant auth
+   login`). Each answer prints its token use and approximate cost. Needed for anything
+   that must run unattended (M9 reports).
+
+How it works (`coach/`):
+
+- **Tools, not a data dump.** Claude gets 15 tools (`coach/tools.py`) and decides what
+  to look up: overview, weaknesses, time management, openings (and variations),
+  opponents, progress (last N vs previous N), game list, one game move by move, pattern
+  examples, training positions from your own errors, Stockfish on any position (with a
+  computed board description), read-only SQL, coaching history, and saving / updating
+  recommendations. Every lookup is shown as it happens.
+- **Grounded.** The system prompt requires numbers and sample sizes from tool results,
+  compares you with your opponents as the baseline, forbids invented variations (engine
+  lines come from the cache or `analyze_position`), and forbids quoting or attributing
+  advice to books or authors (sources arrive with the knowledge base in M8).
+- **Safe by construction.** The analytics database is opened read-only; model-written SQL
+  must be a single SELECT/WITH, runs with external file/network access disabled and the
+  configuration locked, and returns at most 200 rows. Tool inputs are validated and bad
+  ones come back to Claude as error results. The only writes go to coaching memory.
+- **Memory.** Sessions (question, answer, tool calls, tokens; via MCP, the summary the
+  client logs with `log_session`) and recommendations (focus
+  area, details, the evidence behind them, open / done / dropped) are stored in
+  `data/coach.duckdb`, separate from the rebuildable database. The coach reads them back
+  before planning, so it follows up instead of repeating itself.
+- **API usage.** Manual tool-use loop (`coach/agent.py`), streamed, adaptive thinking with
+  explicit `effort`, prompt caching on the fixed system prompt + tools (the date goes in
+  the message so the prefix never changes), server-side refusal fallback, a tool-round
+  budget after which Claude must answer with what it has, IPv4 binding when
+  `ipv4_only` is set, and typed API errors turned into readable messages.
+
+Tests drive the MCP server through an in-process MCP client, and the API loop with a
+scripted client (no API calls): request settings, tool
+round trips, parallel calls, bad input, refusals, truncated tool calls, the tool budget,
+API errors, SQL sandboxing and memory.
+
 ## Development
 
 ```bash
@@ -253,6 +312,6 @@ Statistical conventions (`stats/`):
 | M4 | Stockfish analysis | done |
 | M5 | Engine-based stats + pattern tags | done |
 | M6 | Full dashboard (8 pages) | done |
-| M7 | Claude coach | pending |
+| M7 | Claude coach (API + MCP for Claude Code) | done |
 | M8 | Knowledge base (RAG) | pending |
 | M9 | Automated updates + reports | pending |

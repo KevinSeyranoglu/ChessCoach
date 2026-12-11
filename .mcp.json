@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "chesscoach": {
+      "command": "/home/kevin/Desktop/ChessCoach/.venv/bin/chesscoach",
+      "args": ["--config", "/home/kevin/Desktop/ChessCoach/config.toml", "coach", "mcp"]
+    }
+  }
+}

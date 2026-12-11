@@ -9,8 +9,10 @@ description = "Personal chess analytics and AI coaching platform built on Chess.
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "anthropic>=1.0",
     "chess>=1.11",
     "duckdb>=1.1",
+    "mcp>=2.3",
     "pyarrow>=15",
     "pandas>=2.2",
     "plotly>=5.24",

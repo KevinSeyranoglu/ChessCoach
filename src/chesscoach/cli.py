@@ -66,7 +66,7 @@ def show_config(ctx: typer.Context) -> None:
     """Print the resolved configuration and check that Stockfish can be found."""
     cfg: Config = ctx.obj
     typer.echo(f"# source: {cfg.source or '(defaults, no config.toml found)'}")
-    for section in ("chesscom", "paths", "engine", "classification", "logging"):
+    for section in ("chesscom", "paths", "engine", "classification", "coach", "logging"):
         typer.echo(f"\n[{section}]")
         for key, value in dataclasses.asdict(getattr(cfg, section)).items():
             typer.echo(f"{key} = {_display(value)}")
@@ -329,6 +329,180 @@ def profile(
     typer.echo("\n## Pattern definitions")
     for tag, text in TAGS.items():
         typer.echo(f"{tag:<16} {text}")
+
+
+coach_app = typer.Typer(
+    help="Ask your Claude chess coach (needs ANTHROPIC_API_KEY).", no_args_is_help=True
+)
+app.add_typer(coach_app, name="coach")
+
+
+def _coach(cfg: Config) -> Any:
+    from chesscoach.coach.agent import Coach, CoachError
+
+    if not cfg.paths.db_path.exists():
+        typer.echo(
+            "No database yet; run `chesscoach sync` and `chesscoach ingest` first.", err=True
+        )
+        raise typer.Exit(code=1)
+    try:
+        return Coach(cfg)
+    except (CoachError, ConfigError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
+
+
+def _ask(cfg: Config, question: str, kind: str, history: list[Any] | None = None) -> Any:
+    from chesscoach.coach.agent import Callbacks, CoachError
+
+    coach = _coach(cfg)
+    callbacks = Callbacks(
+        on_text=lambda text: typer.echo(text, nl=False),
+        on_tool=lambda name, args: typer.secho(
+            f"\n  · {name}({_args(args)})", fg=typer.colors.BRIGHT_BLACK, err=True
+        ),
+        on_tool_error=lambda name, error: typer.secho(
+            f"    {name} failed: {error}", fg=typer.colors.YELLOW, err=True
+        ),
+    )
+    try:
+        answer = coach.ask(question, kind=kind, history=history, callbacks=callbacks)
+    except CoachError as exc:
+        typer.echo(f"\nCoach error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    u = answer.usage
+    cost = u.cost(cfg.coach.model)
+    total_in = u.input_tokens + u.cache_read_tokens + u.cache_write_tokens
+    typer.secho(
+        f"\n\n[{answer.tool_calls} lookups · {total_in:,} in "
+        f"({u.cache_read_tokens:,} cached) / {u.output_tokens:,} out tokens"
+        + (f" · ~${cost:.2f}" if cost is not None else "")
+        + f" · saved as session {answer.session_id}]",
+        fg=typer.colors.BRIGHT_BLACK,
+        err=True,
+    )
+    return answer
+
+
+def _args(args: dict[str, Any]) -> str:
+    text = ", ".join(f"{k}={v!r}" for k, v in args.items())
+    return text if len(text) <= 120 else text[:117] + "..."
+
+
+@coach_app.command("mcp")
+def coach_mcp(ctx: typer.Context) -> None:
+    """Serve the coach's tools over MCP (stdio) for Claude Code / Claude Desktop; no API key."""
+    import anyio
+
+    from chesscoach.coach.mcp_server import serve
+
+    cfg: Config = ctx.obj
+    if not cfg.paths.db_path.exists():
+        typer.echo(
+            "No database yet; run `chesscoach sync` and `chesscoach ingest` first.", err=True
+        )
+        raise typer.Exit(code=1)
+    anyio.run(serve, cfg)
+
+
+@coach_app.command("ask")
+def coach_ask(
+    ctx: typer.Context, question: Annotated[str, typer.Argument(help="Your question.")]
+) -> None:
+    """Ask one question, e.g. "Why do I lose so many blitz games on time?"."""
+    _ask(ctx.obj, question, "ask")
+
+
+@coach_app.command("chat")
+def coach_chat(ctx: typer.Context) -> None:
+    """Conversation with the coach; it keeps context until you exit (empty line or 'exit')."""
+    history: list[Any] | None = None
+    typer.echo("Ask your coach anything. Empty line or 'exit' to finish.")
+    while True:
+        try:
+            question = input("\nyou> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            break
+        if question.lower() in ("", "exit", "quit"):
+            break
+        typer.echo("")
+        history = _ask(ctx.obj, question, "chat", history).messages
+
+
+@coach_app.command("review")
+def coach_review(
+    ctx: typer.Context,
+    game_id: Annotated[
+        str, typer.Argument(help="Game id (see the Game explorer), or 'latest'.")
+    ] = "latest",
+) -> None:
+    """Review one game: turning points, mistakes, better moves, exercises."""
+    from chesscoach.coach.agent import PRESETS
+
+    _ask(ctx.obj, PRESETS["review"].format(game_id=game_id), "review")
+
+
+@coach_app.command("weaknesses")
+def coach_weaknesses(ctx: typer.Context) -> None:
+    """Your weaknesses across all games, ranked by frequency and impact."""
+    from chesscoach.coach.agent import PRESETS
+
+    _ask(ctx.obj, PRESETS["weaknesses"], "weaknesses")
+
+
+@coach_app.command("plan")
+def coach_plan(
+    ctx: typer.Context,
+    weeks: Annotated[int, typer.Option(min=1, max=26, help="Plan length.")] = 4,
+    goal: Annotated[
+        int | None, typer.Option(help="Target rating, e.g. 1400.", min=100, max=3500)
+    ] = None,
+) -> None:
+    """A personalised training plan; key recommendations are saved to coaching memory."""
+    from chesscoach.coach.agent import PRESETS
+
+    goal_text = f", aiming for a rating of {goal}" if goal else ""
+    _ask(ctx.obj, PRESETS["plan"].format(weeks=weeks, goal=goal_text), "plan")
+
+
+@coach_app.command("history")
+def coach_history(
+    ctx: typer.Context, limit: Annotated[int, typer.Option(min=1, max=100)] = 10
+) -> None:
+    """Past coaching sessions (stored locally in data/coach.duckdb)."""
+    from chesscoach.coach.memory import CoachMemory
+
+    memory = CoachMemory(ctx.obj.paths.coach_db_path)
+    sessions = memory.recent_sessions(limit)
+    if not sessions:
+        typer.echo("No coaching sessions yet.")
+    for s in sessions:
+        question = str(s["question"]).splitlines()[0][:90]
+        typer.echo(f"{s['started_at']:%Y-%m-%d %H:%M}  {s['kind']:<10} {question}")
+
+
+@coach_app.command("recs")
+def coach_recs(
+    ctx: typer.Context,
+    done: Annotated[str | None, typer.Option(help="Mark this recommendation id done.")] = None,
+    drop: Annotated[str | None, typer.Option(help="Mark this recommendation id dropped.")] = None,
+    all_: Annotated[bool, typer.Option("--all", help="Include done and dropped.")] = False,
+) -> None:
+    """Training recommendations the coach saved, and their status."""
+    from chesscoach.coach.memory import CoachMemory
+
+    memory = CoachMemory(ctx.obj.paths.coach_db_path)
+    for rec_id, status in ((done, "done"), (drop, "dropped")):
+        if rec_id and not memory.set_status(rec_id, status):
+            typer.echo(f"No recommendation {rec_id}", err=True)
+            raise typer.Exit(code=1)
+    recs = memory.recommendations(None if all_ else "open")
+    if not recs:
+        typer.echo("No recommendations yet." if all_ else "No open recommendations.")
+    for r in recs:
+        typer.echo(f"[{r['rec_id']}] {r['status']:<7} {r['focus_area']:<15} {r['title']}")
+        typer.echo(f"    {r['details']}")
+        typer.secho(f"    evidence: {r['evidence']}", fg=typer.colors.BRIGHT_BLACK)
 
 
 def _display(value: Any) -> str:

@@ -20,14 +20,22 @@ Conventions
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from chesscoach.config import ClassificationConfig
 
 WIN_K = 0.00368208  # Lichess winning-chances coefficient
 CP_CLAMP = 1000
-# Lichess per-move accuracy curve on win-probability loss (percentage points).
-ACC_A, ACC_B, ACC_C = 103.1668, 0.04354, 3.1669
+# Lichess per-move accuracy curve on win-probability loss (percentage points),
+# plus the +1 "uncertainty bonus" Lichess adds for imperfect analysis.
+ACC_A, ACC_B, ACC_C = 103.1668100711649, 0.04354415386753951, 3.166924740191411
+ACC_BONUS = 1.0
+# Lichess game accuracy: the evaluation assumed before move 1 when none is known
+# (Lichess now uses the engine's own score of the start position), and the bounds
+# for the volatility weights (standard deviation of win% over a sliding window).
+INITIAL_CP = 15
+WEIGHT_MIN, WEIGHT_MAX = 0.5, 12.0
 
 CATEGORIES = ("best", "excellent", "good", "inaccuracy", "mistake", "blunder")
 
@@ -63,7 +71,7 @@ def clamped_cp(e: Eval) -> int:
 
 def move_accuracy(win_loss: float) -> float:
     """Lichess per-move accuracy (0-100) from win-probability loss."""
-    return max(0.0, min(100.0, ACC_A * math.exp(-ACC_B * win_loss) - ACC_C))
+    return max(0.0, min(100.0, ACC_A * math.exp(-ACC_B * win_loss) - ACC_C + ACC_BONUS))
 
 
 def classify(win_loss: float, played_best: bool, t: ClassificationConfig) -> str:
@@ -117,3 +125,51 @@ def assess_move(
         accuracy=move_accuracy(win_loss),
         classification=classify(win_loss, played_best, t),
     )
+
+
+def cp_win_percent(cp: int) -> float:
+    """Win% for a White-POV centipawn score (clamped), as Lichess game accuracy uses."""
+    return win_percent(Eval(cp=cp))
+
+
+def game_accuracy(
+    white_cps: Sequence[int], initial_cp: int = INITIAL_CP
+) -> tuple[float | None, float | None]:
+    """Lichess game accuracy for (White, Black) from a standard start position.
+
+    ``white_cps`` holds the White-POV evaluation after each ply and ``initial_cp``
+    the one before move 1, mates already mapped to ±CP_CLAMP. This follows
+    lila's ``AccuracyPercent.gameAccuracy`` step for step.
+
+    A plain mean of move accuracies flatters a player who makes many easy moves,
+    so Lichess averages two things: a mean weighted by how volatile
+    the position was around each move (standard deviation of win% over a sliding
+    window), and a harmonic mean, which punishes a few very bad moves. None for a
+    side without moves.
+    """
+    wins = [cp_win_percent(initial_cp)] + [cp_win_percent(cp) for cp in white_cps]
+    window = max(2, min(8, len(white_cps) // 10))
+    windows = [wins[:window]] * (min(window, len(wins)) - 2)
+    windows += [wins[i : i + window] for i in range(max(1, len(wins) - window + 1))]
+    weights = [max(WEIGHT_MIN, min(WEIGHT_MAX, _pstdev(w))) for w in windows]
+
+    per_side: dict[bool, list[tuple[float, float]]] = {True: [], False: []}
+    for i, weight in enumerate(weights[: len(white_cps)]):
+        prev, nxt = wins[i], wins[i + 1]
+        white = i % 2 == 0
+        loss = prev - nxt if white else nxt - prev
+        per_side[white].append((move_accuracy(max(0.0, loss)), weight))
+
+    def side(moves: list[tuple[float, float]]) -> float | None:
+        if not moves:
+            return None
+        weighted = sum(a * w for a, w in moves) / sum(w for _, w in moves)
+        harmonic = len(moves) / sum(1.0 / max(1.0, a) for a, _ in moves)
+        return (weighted + harmonic) / 2
+
+    return side(per_side[True]), side(per_side[False])
+
+
+def _pstdev(xs: Sequence[float]) -> float:
+    mean = sum(xs) / len(xs)
+    return math.sqrt(sum((x - mean) ** 2 for x in xs) / len(xs))

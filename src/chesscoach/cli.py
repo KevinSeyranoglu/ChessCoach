@@ -26,6 +26,9 @@ from chesscoach.db.ingest import IngestError, IngestReport, ingest
 from chesscoach.engine.derive import derive_analysis
 from chesscoach.engine.runner import EngineError, run_analysis
 from chesscoach.logging_setup import configure_logging
+from chesscoach.patterns.tags import TAGS
+from chesscoach.stats import profile as prof
+from chesscoach.stats.filters import GameFilter
 
 app = typer.Typer(
     help="Personal chess analytics and AI coaching.",
@@ -264,6 +267,68 @@ def analyze(
         d = report.derived
         typer.echo(f"  games analysed     {d.games:>9,}")
         typer.echo(f"  critical moments   {d.critical_moments:>9,}")
+        typer.echo(f"  tagged errors      {d.tagged_moves:>9,}")
+
+
+@app.command()
+def profile(
+    ctx: typer.Context,
+    time_class: Annotated[
+        list[str] | None,
+        typer.Option("--time-class", "-t", help="bullet / blitz / rapid / daily (repeatable)."),
+    ] = None,
+    since: Annotated[str | None, typer.Option(help="Games ending on/after YYYY-MM-DD.")] = None,
+    until: Annotated[str | None, typer.Option(help="Games ending on/before YYYY-MM-DD.")] = None,
+    color: Annotated[str | None, typer.Option(help="white / black.")] = None,
+) -> None:
+    """Print the engine-based playing profile: accuracy, errors, patterns, openings."""
+    cfg: Config = ctx.obj
+    try:
+        flt = GameFilter(
+            start=date.fromisoformat(since) if since else None,
+            end=date.fromisoformat(until) if until else None,
+            time_classes=tuple(time_class or ()),
+            color=color,
+        )
+    except ValueError as exc:
+        typer.echo(f"Dates must be YYYY-MM-DD: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if not cfg.paths.db_path.exists():
+        typer.echo("No database yet; run `chesscoach ingest` first.", err=True)
+        raise typer.Exit(code=1)
+
+    with connect(cfg.paths.db_path, read_only=True) as con:
+        tables = {
+            row[0] for row in con.execute("SELECT table_name FROM duckdb_tables()").fetchall()
+        }
+        if "game_accuracy" not in tables:
+            typer.echo("No engine analysis yet; run `chesscoach analyze` first.", err=True)
+            raise typer.Exit(code=1)
+        sections = [
+            ("Accuracy (Lichess game accuracy; errors per game)", prof.accuracy_summary(con, flt)),
+            ("Errors per 100 moves by game phase", prof.errors_by_phase(con, flt)),
+            (
+                "Errors per 100 moves by clock left (share of base time)",
+                prof.errors_by_clock(con, flt),
+            ),
+            (
+                "Errors per 100 moves by thinking time (no time trouble, no opening)",
+                prof.errors_by_think_time(con, flt),
+            ),
+            ("Converting winning / saving losing positions", prof.conversion(con, flt)),
+            ("Mistake patterns, ranked by win% lost per game", prof.weaknesses(con, flt)),
+            ("Openings (30+ games)", prof.opening_outcomes(con, flt)),
+        ]
+    for title, df in sections:
+        typer.echo(f"\n## {title}")
+        typer.echo(
+            df.to_string(index=False, float_format=lambda x: f"{x:.2f}")
+            if len(df)
+            else "(no games)"
+        )
+    typer.echo("\n## Pattern definitions")
+    for tag, text in TAGS.items():
+        typer.echo(f"{tag:<16} {text}")
 
 
 def _display(value: Any) -> str:

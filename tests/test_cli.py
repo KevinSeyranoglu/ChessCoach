@@ -46,3 +46,16 @@ def test_bad_config_exits_with_code_2(tmp_path: Path) -> None:
     result = runner.invoke(app, ["--config", str(path), "version"])
     assert result.exit_code == 2
     assert "Configuration error" in result.output
+
+
+def test_profile_without_database_exits_1(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text('[chesscom]\nusername = "test_user"\n', encoding="utf-8")
+    result = runner.invoke(app, ["--config", str(path), "profile"])
+    assert result.exit_code == 1
+    assert "ingest" in result.output
+
+
+def test_profile_rejects_bad_dates() -> None:
+    result = runner.invoke(app, ["profile", "--since", "June"])
+    assert result.exit_code == 2

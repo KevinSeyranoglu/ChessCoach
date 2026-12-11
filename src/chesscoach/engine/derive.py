@@ -9,9 +9,12 @@ half-analysed games.
 Tables produced
 ---------------
 move_analysis     one row per (game, ply): win% before/after (mover POV), losses,
-                  accuracy, classification, best move and line, mate info.
+                  accuracy, classification, best move and line, the opponent's
+                  best reply, mate info.
 critical_moments  up to MAX_MOMENTS rows per game: mistakes, blunders and missed
                   mates, ranked by win-probability lost.
+game_accuracy,    built afterwards by ``chesscoach.patterns`` (see there).
+move_tags
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ from chesscoach.config import Config
 from chesscoach.db import connect, run, scalar
 from chesscoach.engine import scores
 from chesscoach.engine.cache import SETTINGS_ID_RE, latest_settings, open_cache
+from chesscoach.patterns.build import build_patterns
 
 log = logging.getLogger(__name__)
 
@@ -49,7 +53,7 @@ WITH ev AS (
 ), joined AS (
     SELECT mv.game_id, mv.ply, mv.color, mv.is_mine, mv.san, mv.uci, mv.phase,
            mv.clock_s, mv.time_spent_s,
-           b.move_uci AS best_move, b.pv_san AS best_line,
+           b.move_uci AS best_move, b.pv_san AS best_line, a.move_uci AS reply_move,
            b.cp AS b_cp, b.mate AS b_mate,
            a.cp AS a_cp, a.mate AS a_mate,
            s.cp AS s_cp, s.mate AS s_mate
@@ -64,6 +68,7 @@ WITH ev AS (
 SELECT
     game_id, ply, color, is_mine, san, uci, phase, clock_s, time_spent_s,
     best_move, best_line,
+    reply_move,                                                         -- opponent's best reply
     uci = best_move OR coalesce(a_mate = 0, false)    AS played_best,   -- mate is always best
     win_pct(b_cp, b_mate)                             AS win_before,    -- mover POV
     100.0 - win_pct(a_cp, a_mate)                     AS win_after,     -- mover POV
@@ -76,7 +81,7 @@ SELECT
     CASE WHEN s_cp IS NULL AND s_mate IS NULL THEN NULL
          ELSE win_before - win_pct(s_cp, s_mate) END  AS best_margin,   -- best vs 2nd best
     greatest(0.0, least(100.0,
-        {acc_a} * exp(-{acc_b} * win_loss) - {acc_c}))  AS accuracy,
+        {acc_a} * exp(-{acc_b} * win_loss) - {acc_c} + {acc_bonus})) AS accuracy,
     CASE WHEN played_best THEN 'best'
          WHEN win_loss <= {excellent} THEN 'excellent'
          WHEN win_loss <= {good} THEN 'good'
@@ -117,6 +122,7 @@ class DeriveReport:
     games: int
     moves: int
     critical_moments: int
+    tagged_moves: int
 
 
 def derive_analysis(cfg: Config) -> DeriveReport | None:
@@ -147,6 +153,7 @@ def derive_analysis(cfg: Config) -> DeriveReport | None:
                     acc_a=scores.ACC_A,
                     acc_b=scores.ACC_B,
                     acc_c=scores.ACC_C,
+                    acc_bonus=scores.ACC_BONUS,
                     excellent=float(t.excellent),
                     good=float(t.good),
                     inaccuracy=float(t.inaccuracy),
@@ -162,11 +169,13 @@ def derive_analysis(cfg: Config) -> DeriveReport | None:
                 ),
             )
             run(con, "INSERT OR REPLACE INTO meta VALUES ('analysis_settings', ?)", [sid])
+            tagged = build_patterns(con, cfg)
             report = DeriveReport(
                 settings_id=sid,
                 games=int(scalar(con, "SELECT count(DISTINCT game_id) FROM move_analysis")),
                 moves=int(scalar(con, "SELECT count(*) FROM move_analysis")),
                 critical_moments=int(scalar(con, "SELECT count(*) FROM critical_moments")),
+                tagged_moves=tagged,
             )
         finally:
             run(con, "DETACH cache")

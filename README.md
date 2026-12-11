@@ -30,6 +30,8 @@ official binary and set `[engine].path`.
 .venv/bin/chesscoach analyze         # Stockfish analysis (resumable, newest games first)
 .venv/bin/chesscoach analyze --games 200   # only the 200 most recent games
 .venv/bin/chesscoach analyze --deep  # re-analyse critical moments with deep_nodes
+.venv/bin/chesscoach profile         # engine-based playing profile (accuracy, errors, patterns)
+.venv/bin/chesscoach profile -t blitz --since 2026-06-01 --color black
 .venv/bin/chesscoach --help
 ```
 
@@ -144,22 +146,60 @@ games in progress).
 - **Classification** uses lost win probability (Lichess logistic model, centipawns
   clamped to ±1000, mates → 100% / 0%): best = engine's top move or any checkmate; otherwise excellent
   ≤ 2, good ≤ 5, inaccuracy ≤ 10, mistake ≤ 20, blunder > 20 percentage points
-  (configurable under `[classification]`). Per-move accuracy uses the Lichess curve.
+  (configurable under `[classification]`). Per-move accuracy uses the Lichess curve,
+  including its +1 "uncertainty bonus".
 - **Tables** (main DB, re-derived after every analysis and ingest):
   `move_analysis` — per move: win% before/after, win% and centipawn loss, accuracy,
   classification, best move and line, `best_margin` (gap to the second-best move: a
-  large gap means an only move), mate before/after, `missed_mate`.
+  large gap means an only move), the opponent's best reply (`reply_move`), mate
+  before/after, `missed_mate`.
   `critical_moments` — up to 5 per game: missed mates, blunders and mistakes ranked by
   win probability lost, with `lost_the_lead`, `only_move` and the deep line when
   `--deep` has been run. Only games whose every position is evaluated are included.
 
-Validation on real games (Stockfish 17.1, 300k nodes, 3 lines): per-game accuracy
-correlates with Chess.com's own accuracy at r = 0.93; in decisive games the winner has
-the higher accuracy 93% of the time; hand-checked blunders and missed mates are correct.
-Throughput on an i7-14700K with 26 workers is ~37 positions/s (~4 h for 565k positions).
-Note: `move_analysis.accuracy` is per move; a game-level accuracy comparable to
-Chess.com/Lichess needs their volatility-weighted average (planned for M5) — a plain
-mean reads ~13 points higher.
+Validation on real games (Stockfish 17.1, 300k nodes, 3 lines): hand-checked blunders
+and missed mates are correct. Throughput on an i7-14700K is ~43 positions/s with 24
+workers (all 10.7k games, 570k positions: about 4 h in total).
+
+## Playing profile and mistake patterns
+
+Built automatically after every derivation (`patterns/`), read by `chesscoach profile`
+(`stats/profile.py`) and later by the dashboard and the coach.
+
+- **Game accuracy** (`game_accuracy` table) follows Lichess's `AccuracyPercent.gameAccuracy`
+  line for line (checked against the lila / scalalib source): the mean of a
+  volatility-weighted mean (weights = std of win% over a sliding window, clamped
+  0.5–12) and a harmonic mean of move accuracies, starting from the engine's eval of
+  the start position. A plain per-move mean reads ~14 points higher (86.5 vs 72.0).
+- **Mistake tags** (`move_tags`; the primary tag is `tag_rank = 1`) explain what kind of
+  error each inaccuracy, mistake or blunder was — for both players — from three moves:
+  the move played, the engine's best move and the opponent's best reply.
+  `missed_mate`, `allowed_mate`, `hung_piece`, `losing_exchange`, `allowed_fork`,
+  `missed_material`, `missed_tactic`, `tactical_other`, `quiet_mistake` (definitions in
+  `patterns/tags.py` and at the end of `chesscoach profile`). Material tags are net: a
+  hung or missed piece counts only if worth more than what the played move captured.
+  Tagging is incremental (only untagged moves) and parallel: ~2 s for 156k moves.
+- **`move_facts`** view: `move_analysis` + piece, capture/check, clock before the move
+  and its share of base time, tags.
+- **Me vs opponents.** Every profile measure is shown for the opponents in the same
+  games too; they were paired at my rating, so they are the baseline. `weaknesses`
+  ranks tags by win% lost per game and reports `vs_opponents` (my rate ÷ theirs) and
+  `decided_losses` (lost games whose worst move had that tag).
+
+Validation:
+- Game accuracy picks the winner of decisive games 91.2% of the time vs Chess.com's
+  own accuracy 88.2% on the same 2,371 games. Average 72.1 vs Chess.com's 68.5;
+  correlation r = 0.72 (Chess.com's CAPS2 is a different, unpublished formula; per-game
+  ACPL correlates with it at r = −0.87).
+- A hand-computed example (one blunder in 40 plies → 69.23) is a unit test.
+- Tags were hand-checked on sampled positions from these games (the cases are unit
+  tests); one false positive found that way (recapturing a queen with the "wrong"
+  piece counted as missed material) led to the net-material rule.
+- `rebuild` reproduces `game_accuracy`, `move_tags` and `move_analysis` bit-for-bit.
+
+Caveats: think-time numbers are correlational (hard positions take longer *and* go
+wrong more often), and tags are board facts, not full explanations — `tactical_other`
+remains the largest bucket.
 
 ## Dashboard
 
@@ -198,7 +238,7 @@ Statistical conventions (`stats/`):
 | M2 | PGN parsing + DuckDB ETL | done |
 | M3 | Descriptive stats + first dashboard page | done |
 | M4 | Stockfish analysis | done |
-| M5 | Engine-based stats + pattern tags | pending |
+| M5 | Engine-based stats + pattern tags | done |
 | M6 | Full dashboard | pending |
 | M7 | Claude coach | pending |
 | M8 | Knowledge base (RAG) | pending |

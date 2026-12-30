@@ -101,3 +101,28 @@ def test_coach_page_without_credentials(analysed: Config, monkeypatch: pytest.Mo
     assert "ANTHROPIC_API_KEY" in at.warning[0].value
     assert "Claude Code" in at.info[0].value
     assert any("recommendations" in h.value for h in at.subheader)
+
+
+def test_update_button_starts_update_in_background(
+    analysed: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    calls: list[list[str]] = []
+
+    class FakeProc:
+        returncode = 0
+
+        def __init__(self, cmd: list[str], **_: object) -> None:
+            calls.append(cmd)
+
+        def poll(self) -> int:
+            return 0
+
+    monkeypatch.setattr(subprocess, "Popen", FakeProc)
+    at = AppTest.from_file(str(APP), default_timeout=30)
+    at.run()
+    button = next(b for b in at.sidebar.button if b.label == "Update data")
+    button.click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert calls and calls[0][-1] == "update"

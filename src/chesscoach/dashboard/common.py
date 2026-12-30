@@ -9,6 +9,8 @@ refresh automatically after an ingest.
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -18,6 +20,7 @@ import streamlit as st
 
 from chesscoach.config import Config, load_config
 from chesscoach.db import connect
+from chesscoach.pipeline.update import UpdateBusy, update_lock
 from chesscoach.stats import explore, profile, queries
 from chesscoach.stats.filters import GameFilter
 
@@ -117,6 +120,62 @@ def sidebar_filters() -> GameFilter:
         opening_family=None if family == ALL_OPENINGS else family,
         rated_only=rated,
     )
+
+
+def _update_running(cfg: Config) -> bool:
+    proc: subprocess.Popen[bytes] | None = st.session_state.get("update_proc")
+    if proc is not None and proc.poll() is None:
+        return True  # started here; may not have taken the lock yet
+    try:
+        with update_lock(cfg):
+            return False
+    except UpdateBusy:
+        return True  # the daily timer or a terminal run
+
+
+@st.fragment(run_every="5s")
+def _update_status(cfg: Config) -> None:
+    if _update_running(cfg):
+        st.info("Updating your games… the pages refresh when it is done.")
+        return
+    proc: subprocess.Popen[bytes] | None = st.session_state.pop("update_proc", None)
+    if proc is not None:
+        st.session_state["update_result"] = proc.returncode
+        st.rerun()  # whole app, so every page reads the new data
+
+
+def update_button() -> None:
+    """Sidebar button that runs `chesscoach update` in the background."""
+    cfg = get_config()
+    log = cfg.paths.data_dir / "update.log"
+    with st.sidebar:
+        st.divider()
+        running = _update_running(cfg)
+        if st.button(
+            "Update data",
+            icon=":material/sync:",
+            disabled=running,
+            use_container_width=True,
+            help="Download new games, analyse them and refresh the reports.",
+        ):
+            with log.open("w") as fh:
+                # Own session: the update keeps going if the tab or dashboard closes.
+                st.session_state["update_proc"] = subprocess.Popen(
+                    [str(Path(sys.executable).with_name("chesscoach")), "update"],
+                    stdout=fh,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
+            st.session_state.pop("update_result", None)
+            running = True
+        if running:
+            _update_status(cfg)
+        elif "update_result" in st.session_state:
+            ok = st.session_state["update_result"] == 0
+            (st.success if ok else st.error)("Update finished." if ok else "Update had problems.")
+            if log.exists():
+                with st.expander("Details"):
+                    st.code(log.read_text()[-3000:], language=None)
 
 
 def describe(f: GameFilter) -> str:

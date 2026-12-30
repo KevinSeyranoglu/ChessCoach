@@ -33,6 +33,7 @@ if not cfg.paths.db_path.exists():
     st.stop()
 
 flt = common.sidebar_filters()
+common.update_button()
 PAGES = [
     (overview, "Overview", ":material/insights:", "overview"),
     (openings, "Openings", ":material/menu_book:", "openings"),
